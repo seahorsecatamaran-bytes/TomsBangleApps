@@ -239,7 +239,9 @@ function drawTopBar(onlyCenter) {
     }
     
     g.setColor(isHighlighted ? g.theme.bgH : g.theme.bg2).fillRect(x, 0, x + itemW, listH);
-    g.setColor(isHighlighted ? g.theme.fgH : g.theme.fg);
+    
+    let fgCol = isHighlighted ? g.theme.fgH : g.theme.fg;
+    g.setColor(fgCol);
     
     // Zero-RAM Flash Reads for Media
     if (item.isApp) {
@@ -251,10 +253,16 @@ function drawTopBar(onlyCenter) {
       }
     } else {
       let info = item.get ? item.get() : null;
+      let customColor = item.color || (info && info.color);
+      
       if (info && info.img) {
+        if (customColor) g.setColor(customColor); // Apply custom color
         g.drawImage(info.img, x + (itemW / 2) - 12, (listH / 2) - 12); 
+        if (customColor) g.setColor(fgCol); // Reset color back to default
       } else {
+         if (customColor) g.setColor(customColor);
          g.setFont("Vector", 11).setFontAlign(0,0).drawString(item.name.substring(0,4), x + (itemW / 2), listH / 2);
+         if (customColor) g.setColor(fgCol); 
       }
     }
   }
@@ -380,8 +388,10 @@ function drawCenter(activeItem, activeInfo, valText, isClock, showTopBar) {
         let barW = w - 40;
         let barY = h - 12; 
         
+        let customColor = activeItem.color || (activeInfo && activeInfo.color) || g.theme.fgH;
+        
         g.setColor(g.theme.fg2).drawRect(20, barY, 20 + barW, barY + 6);
-        g.setColor(g.theme.fgH).fillRect(20, barY, 20 + (barW * pct), barY + 6);
+        g.setColor(customColor).fillRect(20, barY, 20 + (barW * pct), barY + 6); // Apply custom color to progress bar fill
       }
     }
   }
@@ -432,10 +442,8 @@ function handleTap(x, y) {
     if (activeItem.isApp && activeItem.src) {
       load(activeItem.src);
     } else if (typeof activeItem.run === 'function') {
-      // Execute the standard clock_info run() action
       activeItem.run();
       Bangle.buzz(20);
-      // Force a UI update immediately in case the tap changed data
       centerDirty = true; 
       requestDraw();
     } else if (activeItem.name.toLowerCase().indexOf("alarm") !== -1 || activeItem.name.toLowerCase().indexOf("sched") !== -1) {

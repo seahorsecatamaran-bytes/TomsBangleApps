@@ -431,6 +431,13 @@ function handleTap(x, y) {
     let activeItem = items[activeIdx];
     if (activeItem.isApp && activeItem.src) {
       load(activeItem.src);
+    } else if (typeof activeItem.run === 'function') {
+      // Execute the standard clock_info run() action
+      activeItem.run();
+      Bangle.buzz(20);
+      // Force a UI update immediately in case the tap changed data
+      centerDirty = true; 
+      requestDraw();
     } else if (activeItem.name.toLowerCase().indexOf("alarm") !== -1 || activeItem.name.toLowerCase().indexOf("sched") !== -1) {
       if (require("Storage").read("sched.app.js")) load("sched.app.js");
     }

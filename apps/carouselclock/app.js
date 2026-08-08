@@ -1,255 +1,500 @@
-//MODERN CLOCK
-{
-//Initialize Bold Font
-Graphics.prototype.setFontBold = function(scale) {
-  // Actual height 69 (68 - 0)
-  g.setFontCustom(E.toString(require('heatshrink').decompress(atob('AB/4Aon/Aok/8AFDh4SEg4SEgP/4AGDv4YKgf+FYl/AokCJRcP+AFDj/8JQg+Ev4+DIYP/DAUDAoIYCKoIFDh4REEQP/KwQiBEYYFCwA6C/5bDEYJBDGoJtEv5TFQokHEQQAPJQIsDHAJKDAoQ/CLgRRCNARACOgQABboQSEMYQSCEgQlCEgZxBDwJRBMAQFCg5FBfgRzBcYl/4DjDj4YCGgMPDAQxEKAYoBZYRqDCQYeBIgYeBCQYuCCQbfEZAbOFPoSwRXRTaEga/DPIbtEc4kfZYQeCf4iJDAARODKwh8CYIYbBNIYbBcAgbBSorgLVxgYFAA0DJQkHCoMPAQMDI4QCBMYQCCFYIuCDYN/CoLgDCoN/JQQVBn5KDwBTBDYXgd4IbC+AFBDAM/+AUBDAKhBPwWAHQJlCDAWAMYc/8H//oYCQIV/DAJ1CZQR8Cw6VE4KVE8AYBVwXwDAU/F4J8CCQP4gLjCv/8AQIYBh4FBfgoYCABEBB4YbBDQK0Dn4IBWgUP+AVBWgh2CAQPAOwSSCHQIYCMYQYCVweH+CVD8P+CoQeBv+D/6uCLYN/4A0BA4QrB/+D/0HKIKuCwIYC/l/+AYCWgYYBVwTHCVwTgCVwTgCVwQABMYQFCDwISB+4eCCQP5/6PCj/8j6CCgP8HQKoEnyzJXQ7GERYIFFIYIACIYQFDHoT0CDAgFBDAYFBDAZkBDAZqCAoSDB34YCAoPPDAQFB4YYCh4pBDASVFVwQABcASuETYaJBDwIYWGIqABDAgABgZ8EEIIFEn6VEABkPVokDOwSUB8DgCAoP4EoSCB/0PKAJKCwY4BJQXgWoQYB/k/CQIYB/8PMYgYBMYfgn5jBv+H+EHMgMf8P8fQUH/F/B4PAgP+j/gj5RBDAP8h4YDSogYBSoYYBSoYYBVwYjBAoIeBDAK2BDwIYBKQWADAOAAoJ8CHgIFCWgauQv42BVwYYDAoTaDdgYFEYIhKCcgIMCD4MPCQhVCCQUDAoQlCCAV/PgR6BSof9/yuD/gDBVwX/YoKuC/+P/DHCn/j/40BHoP4GIcD/xLCGIIYBVwc/4KuEIQIGBOwReCOwSJFOIQkBAAI2BQQQMCBYYAKcAIFDcAK/FGgQABcAIDBgQYEgeADAcDSoQYBgYPBDAUHB4IYCJYIYDAoIYDAoIYDAoIYDOwYYBAoQYCSoRwBj/vBYbmDAoKNCRAagCSgUfAogYCAoQYCO4YYBAoYYBSogFEDAKVEvyxNABVwW4n/wJXDQwL/CIgRGDeIJ8DQ4QSCPgaVCAoaVCAoSuBDwZaBDwXwPwMDVwP4j4rB/+D/0HFYM/8BLCDAP4v/gv4YBDwP+v4YCIgiuCcAZKLMYoSDDwISB/IeCEoP8CgK1C/g6BTok/Vx8/dgSiCUwSoDBgYvBRoLzDGAaPCYwR2CPwPAMYaVCVwXHSoQFB+KVCVAP8v+AVwIaBUoKVBwE/57HC8EP+Z2BVwMD/YPBG4IzCKQKbDG4KuDDwKbDSoTsEVwmACQh3CYAglDFQK7CAoYMCCIQATggCBG4JkB8DWBAoMHAYJECGIJ5CYIXgj68Cn/4KYIeCSwRXBDA/ASQISC+EDGIUBLYM+JRAA='))), 46, atob("DhIcFhwdHRwdHR0cDg=="), 50|65536);
+// Bangle.js 2 Custom ClockInfo UI
+// v3.0 - High Efficiency: Lazy-loaded apps, batched SPI, state-diffing, clipping, and debouncing
+
+const w = g.getWidth();
+const h = g.getHeight();
+const listH = 36; 
+const itemW = w / 5; 
+
+// Load the native LCD Font safely
+let hasLCDFont = false;
+try {
+  require("Font7x11Numeric7Seg").add(Graphics);
+  hasLCDFont = true;
+} catch(e) {}
+
+// Generate a bold clock icon dynamically (24x24 1bpp)
+let iconG = Graphics.createArrayBuffer(24, 24, 1, {msb:true});
+iconG.drawCircle(12, 12, 10);
+iconG.drawCircle(12, 12, 9);  
+iconG.drawLine(12, 12, 12, 6);  
+iconG.drawLine(11, 12, 11, 6);
+iconG.drawLine(12, 12, 17, 12); 
+iconG.drawLine(12, 11, 17, 11);
+let boldClockIcon = iconG.asImage();
+boldClockIcon.transparent = 0;
+
+// Custom Date Time module
+let myCustomModule = {
+  name: "Date Time",
+  get: function() {
+    let d = new Date();
+    return {
+      text: d.getHours().toString().padStart(2, '0') + ":" + d.getMinutes().toString().padStart(2, '0'),
+      img: boldClockIcon
+    };
+  },
+  show: function() {}, 
+  hide: function() {}  
 };
 
- // must be inside our own scope here so that when we are unloaded everything disappears
-  // we also define functions using 'let fn = function() {..}' for the same reason. function decls are global
-let settings= Object.assign({
-  // default values
-  color: "#00FF00"
-}, require('Storage').readJSON("modclock.settings.json", true) || {});
-let drawTimeout;
-let showInlineClkInfo=true;
-let calcStrLength=function(str,maxLength){
+// 1. Flatten standard clock_info items
+let rawClockInfo = typeof require !== "undefined" ? require("clock_info").load() : [];
+let items = [myCustomModule]; 
 
-    //too long
-    
-     // Example maximum length
-    var truncatedText = str;
-
-    if (str.length > maxLength) {
-      truncatedText = str.substring(0, maxLength - 3) + "...";
-    }
-  
-    return truncatedText;
-};
-  
-//ROUNDED RECT FUNCTION
-let bRoundedRectangle= function(x1,y1,x2,y2,r) {
-    var f = 1 - r;
-    var ddF_x = 0;
-    var ddF_y = -2 * r;
-    var x = 0;
-    var y = r;
-    g.drawLine(x1+r,y1,x2-r,y1);
-    g.drawLine(x1+r,y2,x2-r,y2);
-    g.drawLine(x1,y1+r,x1,y2-r);
-    g.drawLine(x2,y1+r,x2,y2-r);
-    var cx1=x1+r;
-    var cx2=x2-r;
-    var cy1=y1+r;
-    var cy2=y2-r;
-    while(x < y)
-    {
-      if(f >= 0)
-      {
-        y--;
-        ddF_y += 2;
-        f += ddF_y;
-      }
-      x++;
-      ddF_x += 2;
-      f += ddF_x + 1;
-      g.setPixel(cx2 + x, cy2 + y);
-      g.setPixel(cx1 - x, cy2 + y);
-      g.setPixel(cx2 + x, cy1 - y);
-      g.setPixel(cx1 - x, cy1 - y);
-      g.setPixel(cx2 + y, cy2 + x);
-      g.setPixel(cx1 - y, cy2 + x);
-      g.setPixel(cx2 + y, cy1 - x);
-      g.setPixel(cx1 - y, cy1 - x);
-    }
-  };
-  
-  
-//CLOCK INFO
-let clockInfoItems = require("clock_info").load();
-
-  
-
-//CLOCK INFO 1 DIMENSIONS: 13,103,w:66,h:65  
-
-let clockInfoMenuLeft = require("clock_info").addInteractive(clockInfoItems, {
-    // Add the dimensions we're rendering to here - these are used to detect taps on the clock info area
-    x : 7, y: 100, w: 76, h:70,
-  // You can add other information here you want to be passed into 'options' in 'draw'
-  // This function draws the info
-  draw : (itm, info, options) => {
-    // itm: the item containing name/hasRange/etc
-    // info: data returned from itm.get() containing text/img/etc
-    // options: options passed into addInteractive
-    // Clear the background
-    g.reset().clearRect(options.x-5, options.y-5, options.x+options.w+5, options.y+options.h+5);
-    // indicate focus - we're using a border, but you could change color?
-    if (options.focus){
-      // show if focused
-      g.setColor(settings.color);
-      bRoundedRectangle(options.x,options.y,options.x+options.w,options.y+options.h,8); 
-    }else{
-      g.setColor(g.theme.fg);
-      bRoundedRectangle(options.x,options.y,options.x+options.w,options.y+options.h,8); 
-    }
-    // we're drawing center-aligned here
-    var midx = options.x+options.w/2;
-    var midy=options.y+options.h/2;
-    if (info.img){
-      g.drawImage(info.img, midx-12,midy-21);
-    }// draw the image
-    g.setFont("Vector",16).setFontAlign(0,1).drawString(calcStrLength(info.text,8), midx,midy+23); // draw the text
+rawClockInfo.forEach(category => {
+  if (category.items) {
+    category.items.forEach(item => {
+      if (!item.name) item.name = "Unk";
+      items.push(item);
+    });
   }
 });
 
-
-
-//CLOCK INFO RIGHT DIMENSIONS: 97,113, w:66, h: 55
-let clockInfoMenuRight = require("clock_info").addInteractive(clockInfoItems, {
-  // Add the dimensions we're rendering to here - these are used to detect taps on the clock info area
-  x : 91, y: 100, w: 76, h:70,
-  // You can add other information here you want to be passed into 'options' in 'draw'
-  // This function draws the info
-  draw : (itm, info, options) => {
-    // itm: the item containing name/hasRange/etc
-    // info: data returned from itm.get() containing text/img/etc
-    // options: options passed into addInteractive
-    // Clear the background
-    g.reset().clearRect(options.x-5, options.y-5, options.x+options.w+5, options.y+options.h+5);
-    // indicate focus - we're using a border, but you could change color?
-    if (options.focus){
-      // show if focused
-      g.setColor(settings.color);
-      bRoundedRectangle(options.x,options.y,options.x+options.w,options.y+options.h,8);  
-    }else{
-      g.setColor(g.theme.fg);
-      bRoundedRectangle(options.x,options.y,options.x+options.w,options.y+options.h,8);     
-    }
-    // we're drawing center-aligned here
-    var midx = options.x+options.w/2;
-    var midy=options.y+options.h/2;
-    if (info.img){
-      g.drawImage(info.img, midx-12,midy-21);
-    }// draw the image
-    g.setFont("Vector",16).setFontAlign(0,1).drawString(calcStrLength(info.text,8), midx,midy+23); // draw the text
+// 2. Fetch Installed Apps dynamically (Lazy Loaded - No RAM closures)
+let appFiles = require("Storage").list(/\.info$/);
+appFiles.forEach(appFile => {
+  let info = require("Storage").readJSON(appFile, 1);
+  if (info && info.src && (!info.type || info.type === "app" || info.type === "clock")) {
+    items.push({
+      name: info.name || "App",
+      isApp: true,
+      src: info.src,
+      icon: info.icon
+    });
   }
 });
-let clockInfoMenuInline;
 
-if(showInlineClkInfo){
-    clockInfoMenuInline = require("clock_info").addInteractive(clockInfoItems, {
-      // Add the dimensions we're rendering to here - these are used to detect taps on the clock info area
-      x : g.getWidth()/2+6, y: 69, w: 95, h:25,
-    // You can add other information here you want to be passed into 'options' in 'draw'
-    // This function draws the info
-    draw : (itm, info, options) => {
-      // itm: the item containing name/hasRange/etc
-      // info: data returned from itm.get() containing text/img/etc
-      // options: options passed into addInteractive
-      // Clear the background
-      g.reset().clearRect(options.x, options.y, options.x+options.w, options.y+options.h);
-      // indicate focus - we're using a border, but you could change color?
-      if (options.focus){
-        // show if focused
-        g.setColor(settings.color);
-       
-      }
-      // we're drawing center-aligned here
-      //var midx = options.x+options.w/2;
-      var midy=options.y+options.h/2;
-      if (info.img){
-        g.drawImage(info.img, options.x+4,midy-7.2,{scale: 0.63});
-      }// draw the image
-      g.setFont("Vector",15).setFontAlign(-1,0).drawString(calcStrLength(info.text,6), options.x+22,midy+1); // draw the text
-    }
-  }); 
+let activeIdx = 0;
+let minuteTimeout = null;
+let suspendTimer = null;
+let touchTimer = null;
+let isDrag = false;
+let touchStartX = 0;
+let touchStartY = 0;
+let lastDragTime = 0; // Debouncer
 
+let actualPowerState = {}; 
+
+// Drawing State Managers
+let drawQueued = false;
+let fullRedraw = true;
+let centerDirty = true;
+let topBarDirty = true;
+
+let lastLockState = null;
+let lastActiveIdx = null;
+let lastDrawnText = null;
+let lastHighlightState = null;
+
+let highlightState = true;
+let blinkInterval = null;
+
+function onSensorRedraw() {
+  centerDirty = true;
+  requestDraw();
 }
 
+function updatePower() {
+  if (!items || !items.length) return;
+  
+  items.forEach((item, idx) => {
+    let shouldBeOn = (idx === activeIdx);
+    
+    // Apps have no power state to manage, skip them
+    if (item.isApp) return; 
+    
+    if (shouldBeOn && !actualPowerState[item.name]) {
+      if (item.show) item.show();
+      if (item.focus) item.focus(); 
+      if (item.on) item.on('redraw', onSensorRedraw); // Strict event execution
+      actualPowerState[item.name] = true;
+    } else if (!shouldBeOn && actualPowerState[item.name]) {
+      if (item.blur) item.blur(); 
+      if (item.hide) item.hide();
+      if (item.removeListener) item.removeListener('redraw', onSensorRedraw);
+      actualPowerState[item.name] = false;
+    }
+  });
+}
 
+function manageBlink() {
+  if (!Bangle.isLocked()) {
+    if (!blinkInterval) {
+      highlightState = true;
+      blinkInterval = setInterval(() => {
+        highlightState = !highlightState;
+        topBarDirty = true;
+        requestDraw();
+      }, 500);
+    }
+  } else {
+    if (blinkInterval) {
+      clearInterval(blinkInterval);
+      blinkInterval = null;
+    }
+    highlightState = true;
+    topBarDirty = true;
+  }
+}
 
-// DRAW FACE
-let draw = function() {
-  var X = g.getWidth() / 2;
-  var Y = (g.getHeight() / 2)-15;
+// Batched SPI Transfer Entry Point
+function requestDraw() {
+  if (!drawQueued) {
+    drawQueued = true;
+    setTimeout(doDraw, 0); 
+  }
+}
+
+function doDraw() {
+  drawQueued = false;
+  if (!items.length) return;
+  
+  let isLocked = Bangle.isLocked();
+  let activeItem = items[activeIdx];
+  let isClock = (activeItem.name === "Date Time" || activeItem.name === "Time");
+  let showTopBar = !isClock;
+  
+  let valText = "";
+  let activeInfo = null;
+  if (!activeItem.isApp && activeItem.get) {
+    activeInfo = activeItem.get();
+    valText = (activeInfo.text || "").toString();
+  }
+
+  // 1. State-Diffing: Abort instantly if no UI variables changed
+  let stateChanged = (valText !== lastDrawnText) || (activeIdx !== lastActiveIdx) || (isLocked !== lastLockState) || (highlightState !== lastHighlightState);
+  
+  if (!stateChanged && !fullRedraw && !topBarDirty && !centerDirty) {
+    scheduleNextMinute();
+    return;
+  }
+  
+  let forceFull = fullRedraw || (isLocked !== lastLockState) || (activeIdx !== lastActiveIdx);
+
   g.reset();
-  var d = new Date();
-  var clock = require("locale").time(d, 1 /*omit seconds*/);
-  var meridian = require("locale").meridian(d);
-  // draw the current time (4x size 7 segment)
 
-   // align bottom right
+  if (forceFull) {
+    g.clearRect(0, 0, w, h); // Full screen clear (Native)
+    drawTopBar();
+    drawCenter(activeItem, activeInfo, valText, isClock, showTopBar);
+  } else {
+    // 2. Clipping Regions: Only redraw the dirty screen sectors
+    if (topBarDirty || (highlightState !== lastHighlightState)) {
+      g.setClipRect(0, 0, w, listH);
+      drawTopBar();
+    }
+    
+    if (centerDirty || valText !== lastDrawnText) {
+      g.setClipRect(0, listH + 1, w, h);
+      g.clearRect(0, listH + 1, w, h);
+      drawCenter(activeItem, activeInfo, valText, isClock, showTopBar);
+    }
+  }
+
+  // Restore clip to full screen
+  g.setClipRect(0, 0, w, h);
+
+  // Cache state for next frame
+  lastLockState = isLocked;
+  lastActiveIdx = activeIdx;
+  lastDrawnText = valText;
+  lastHighlightState = highlightState;
   
-  g.setFontBold();
+  fullRedraw = false;
+  topBarDirty = false;
+  centerDirty = false;
   
-  if(meridian!=""){
-    //calculate alignment
-    g.setFontBold();
-    //padding in px
-    var padding=7;
-    var clkStrWidth= g.stringWidth(clock);
-    g.setFont("Vector",18);
-    var meridianStrWidth=g.stringWidth(meridian);
-    var totalStrWidth=meridianStrWidth+padding+clkStrWidth;
-    var startX = ((g.getWidth() - totalStrWidth) / 2)+6;
-    g.clearRect(0,0,g.getWidth(),64);
-    g.setFontBold();
-    g.setFontAlign(-1,1);
-    g.drawString(clock, startX, Y+4);
-    g.setFont("Vector",20);
-    g.setFontAlign(-1,1);
-    g.drawString(meridian, startX + clkStrWidth + padding, Y-9, true);
+  scheduleNextMinute();
+}
+
+function drawTopBar() {
+  g.setColor(g.theme.bg2).fillRect(0, 0, w, listH);
+  
+  for (let i = -2; i <= 2; i++) {
+    let idx = (((activeIdx + i) % items.length) + items.length) % items.length;
+    let x = (i + 2) * itemW;
+    let item = items[idx];
     
-  }else{
+    let isHighlighted = (i === 0); 
+    if (isHighlighted && !highlightState) {
+      isHighlighted = false;
+    }
     
-    g.setFontBold();
-    g.setFontAlign(0,1);
-    g.drawString("  "+clock+"  ", X, Y+4,true);
+    g.setColor(isHighlighted ? g.theme.bgH : g.theme.bg2).fillRect(x, 0, x + itemW, listH);
+    g.setColor(isHighlighted ? g.theme.fgH : g.theme.fg);
     
+    // Zero-RAM Flash Reads for Media
+    if (item.isApp) {
+      if (item.icon) {
+        let img = require("Storage").read(item.icon);
+        if (img) g.drawImage(img, x + (itemW / 2) - 12, (listH / 2) - 12, {scale: 0.5});
+      } else {
+        g.setFont("Vector", 11).setFontAlign(0,0).drawString(item.name.substring(0,4), x + (itemW / 2), listH / 2);
+      }
+    } else {
+      let info = item.get ? item.get() : null;
+      if (info && info.img) {
+        g.drawImage(info.img, x + (itemW / 2) - 12, (listH / 2) - 12); 
+      } else {
+         g.setFont("Vector", 11).setFontAlign(0,0).drawString(item.name.substring(0,4), x + (itemW / 2), listH / 2);
+      }
+    }
   }
   
-  // draw the date, in a normal font
-  g.setFont("Vector",16);
-  g.setFontAlign(1,0); // align center bottom
-  // pad the date - this clears the background if the date were to change length
-  var dateStr = "  "+require("locale").dow(new Date(), 1)+", " +new Date().getDate();
-  //print(g.stringHeight(dateStr));
-  g.drawString(" "+dateStr+" ", g.getWidth()/2+6, Y+9, true /*clear background*/);
-  
-  Bangle.drawWidgets();
-  g.setColor("#ffffff");
-
-  
-  // queue next draw
-  if (drawTimeout) clearTimeout(drawTimeout);
-  drawTimeout = setTimeout(function() {
-    drawTimeout = undefined;
-    draw();
-  }, 60000 - (Date.now() % 60000));
-};
-
-  
-
-  
-// Show launcher when middle button pressed
-Bangle.setUI({
-  mode : "clock",
-  remove : function() {
-    // Called to unload all of the clock app
-    if (drawTimeout) clearTimeout(drawTimeout);
-    drawTimeout = undefined;
-    delete Graphics.prototype.setFontBold;
-    clockInfoMenuRight.remove();
-    clockInfoMenuLeft.remove();
-    if(showInlineClkInfo) clockInfoMenuInline.remove();
-    
-  }});
-  
-g.clear();
-// Load widgets
-Bangle.loadWidgets();
-draw();
-
-  
+  g.setColor(g.theme.fg);
+  g.drawLine(0, listH, w, listH);
 }
+
+function drawCenter(activeItem, activeInfo, valText, isClock, showTopBar) {
+  let topSpace = showTopBar ? 30 : 0;
+  let cx = w / 2;
+  
+  g.setColor(g.theme.fg);
+
+  if (showTopBar) {
+    let d = new Date();
+    let h_str = d.getHours().toString().padStart(2, '0');
+    let m_str = d.getMinutes().toString().padStart(2, '0');
+    
+    g.setFont("Vector", 20).setFontAlign(0, -1);
+    g.drawString(h_str + ":" + m_str + "  " + activeItem.name, cx, listH + 5);
+    g.drawLine(5, listH + 30, w - 5, listH + 30); 
+  }
+
+  if (isClock) {
+    let d = new Date();
+    let h_str = d.getHours().toString().padStart(2, '0');
+    let m_str = d.getMinutes().toString().padStart(2, '0');
+    let timeStr = h_str + ":" + m_str;
+    
+    let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let dateStr = days[d.getDay()] + " " + d.getDate() + " " + months[d.getMonth()];
+    
+    let alarmStr = "No Alarm";
+    let sched = require("Storage").readJSON("sched.json", 1);
+    if (sched) {
+      let activeAlarms = sched.filter(a => a.on && a.last !== d.getDate());
+      if (activeAlarms.length > 0) {
+        activeAlarms.sort((a,b) => a.t - b.t);
+        let a = activeAlarms[0];
+        let ah = Math.floor(a.t / 3600000).toString().padStart(2, '0');
+        let am = Math.floor((a.t % 3600000) / 60000).toString().padStart(2, '0');
+        alarmStr = "Alarm: " + ah + ":" + am;
+      }
+    }
+    
+    let availableH = h - listH;
+    let centerY = listH + (availableH / 2);
+    
+    g.setFontAlign(0, 0);
+    g.setFont(hasLCDFont ? "7x11Numeric7Seg" : "Vector", hasLCDFont ? 5 : 50); 
+    g.drawString(timeStr, cx, centerY - 32);
+    
+    g.setFont("Vector", 22);
+    g.drawString(dateStr, cx, centerY + 16);
+    
+    g.setFont("Vector", 16).setColor(g.theme.fg2); 
+    g.drawString(alarmStr, cx, centerY + 42);
+    g.setColor(g.theme.fg); 
+    
+  } else if (activeItem.isApp) {
+    let availableH = h - listH - topSpace - 10; 
+    let centerY = listH + topSpace + (availableH / 2);
+    
+    if (activeItem.icon) {
+      let img = require("Storage").read(activeItem.icon); // Direct flash read
+      if (img) g.drawImage(img, cx - 48, centerY - 48, {scale: 2}); 
+    } else {
+      g.setFont("Vector", 20).setFontAlign(0, 0).drawString("No Icon", cx, centerY);
+    }
+    
+  } else if (typeof activeItem.draw === 'function') {
+    let drawY = listH + topSpace + 1;
+    let drawH = h - drawY;
+    
+    g.setColor(g.theme.fg);
+    g.setBgColor(g.theme.bg);
+    activeItem.draw(0, drawY, w, drawH);
+    
+  } else {
+    let lines = valText.split(" ");
+    let maxLen = lines.reduce(function(max, l) { return Math.max(max, l.length); }, 1);
+    
+    let hasProgressBar = (activeItem.hasRange && activeInfo && activeInfo.v !== undefined);
+    let bottomMargin = hasProgressBar ? 24 : 10;
+    let availableH = h - listH - topSpace - bottomMargin; 
+    
+    let calcSizeW = Math.floor((w - 8) / (maxLen * 0.6));
+    let calcSizeH = Math.floor(availableH / lines.length);
+    
+    let maxAllowedFontSize = 80;
+    let isAlarmData = (activeItem.name.indexOf("Alarm") !== -1 || activeItem.name.indexOf("Sched") !== -1);
+    
+    if (isAlarmData && valText.indexOf(":") !== -1 && valText.length <= 5) {
+      maxAllowedFontSize = 45;
+    }
+    
+    let fontSize = Math.max(16, Math.min(calcSizeW, calcSizeH, maxAllowedFontSize));
+    
+    g.setFont("Vector", fontSize).setFontAlign(0, 0);
+    let centerY = listH + topSpace + (availableH / 2);
+    
+    lines.forEach((line, i) => {
+      let yOffset = (i - (lines.length - 1) / 2) * (fontSize * 0.95); 
+      g.drawString(line, cx, centerY + yOffset);
+    });
+    
+    if (hasProgressBar) {
+      let min = activeInfo.min !== undefined ? activeInfo.min : 0;
+      let max = activeInfo.max !== undefined ? activeInfo.max : 100;
+      let v = activeInfo.v;
+      let range = max - min;
+      
+      if (range > 0) {
+        let pct = Math.max(0, Math.min(1, (v - min) / range));
+        let barW = w - 40;
+        let barY = h - 12; 
+        
+        g.setColor(g.theme.fg2).drawRect(20, barY, 20 + barW, barY + 6);
+        g.setColor(g.theme.fgH).fillRect(20, barY, 20 + (barW * pct), barY + 6);
+      }
+    }
+  }
+}
+
+function scheduleNextMinute() {
+  if (minuteTimeout) clearTimeout(minuteTimeout);
+  
+  let activeItem = items[activeIdx];
+  let isClock = (activeItem.name === "Date Time" || activeItem.name === "Time");
+  let showTopBar = !isClock;
+
+  if (isClock || showTopBar) {
+    let msToNextMin = 60000 - (Date.now() % 60000);
+    minuteTimeout = setTimeout(() => {
+      centerDirty = true;
+      if (showTopBar) topBarDirty = true;
+      requestDraw();
+    }, msToNextMin);
+  }
+}
+
+function resetToTop() {
+  if (!items.length) return;
+  activeIdx = 0;
+  updatePower();
+  fullRedraw = true;
+  requestDraw();
+}
+
+function handleTap(x, y) {
+  if (!items.length || Bangle.isLocked()) return; 
+  
+  if (y <= listH) {
+    let slot = Math.floor(x / itemW); 
+    let offset = slot - 2; 
+    activeIdx = (((activeIdx + offset) % items.length) + items.length) % items.length;
+    
+    updatePower();
+    highlightState = true;
+    fullRedraw = true;
+    requestDraw();
+  } else {
+    let activeItem = items[activeIdx];
+    if (activeItem.isApp && activeItem.src) {
+      load(activeItem.src);
+    } else if (activeItem.name.toLowerCase().indexOf("alarm") !== -1 || activeItem.name.toLowerCase().indexOf("sched") !== -1) {
+      if (require("Storage").read("sched.app.js")) load("sched.app.js");
+    }
+  }
+}
+
+Bangle.on('swipe', function(dirX, dirY) {
+  if (!items.length || Bangle.isLocked()) return;
+  
+  if (dirX === 1 || dirX === -1) { 
+    if (dirX === -1) { 
+      activeIdx = (((activeIdx - 1) % items.length) + items.length) % items.length;
+    } else { 
+      activeIdx = (activeIdx + 1) % items.length;
+    }
+    updatePower();
+    highlightState = true;
+    fullRedraw = true;
+    requestDraw();
+  }
+});
+
+Bangle.on('drag', function(e) {
+  if (e.b === 1 && !touchTimer) {
+    isDrag = false;
+    touchStartX = e.x;
+    touchStartY = e.y;
+    
+    touchTimer = setTimeout(() => {
+      if (!isDrag && !Bangle.isLocked()) resetToTop();
+      touchTimer = null;
+    }, 600);
+    
+  } else if (e.b === 1) {
+    // 6. Touch Debouncing (~30 FPS max)
+    let now = Date.now();
+    if (now - lastDragTime < 33) return;
+    lastDragTime = now;
+    
+    let dx = Math.abs(e.x - touchStartX);
+    let dy = Math.abs(e.y - touchStartY);
+    if (dx > 10 || dy > 10) isDrag = true; 
+    
+  } else if (e.b === 0) {
+    if (touchTimer) {
+      clearTimeout(touchTimer);
+      touchTimer = null;
+      if (!isDrag) handleTap(e.x, e.y);
+    }
+  }
+});
+
+Bangle.on('lock', function(isLocked) {
+  if (isLocked) {
+    if (suspendTimer) clearTimeout(suspendTimer);
+    suspendTimer = setTimeout(() => {
+      if (activeIdx !== 0) {
+        activeIdx = 0;
+        updatePower();
+        fullRedraw = true;
+        requestDraw();
+      }
+    }, 5 * 60 * 1000); 
+  } else {
+    if (suspendTimer) clearTimeout(suspendTimer);
+  }
+  
+  manageBlink();
+  requestDraw(); 
+});
+
+g.clear();
+Bangle.setUI({
+  mode: "clock",
+  remove: function() {
+    if (drawTimeout) clearTimeout(drawTimeout);
+    if (minuteTimeout) clearTimeout(minuteTimeout);
+    if (suspendTimer) clearTimeout(suspendTimer);
+    if (blinkInterval) clearInterval(blinkInterval);
+    items.forEach(i => {
+      if (i.hide && actualPowerState[i.name]) {
+        if (i.blur) i.blur();
+        i.hide();
+        if (i.removeListener) i.removeListener('redraw', onSensorRedraw);
+        actualPowerState[i.name] = false;
+      }
+    });
+  }
+});
+
+updatePower(); 
+manageBlink();
+requestDraw();

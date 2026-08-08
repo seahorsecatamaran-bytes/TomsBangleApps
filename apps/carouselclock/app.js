@@ -78,6 +78,7 @@ let actualPowerState = {};
 
 // Drawing State Managers
 let drawQueued = false;
+let drawTimeout = null; // Added to fix ESLint no-undef
 let fullRedraw = true;
 let centerDirty = true;
 let topBarDirty = true;
@@ -142,12 +143,13 @@ function manageBlink() {
 function requestDraw() {
   if (!drawQueued) {
     drawQueued = true;
-    setTimeout(doDraw, 0); 
+    drawTimeout = setTimeout(doDraw, 0); // Assign ID to variable
   }
 }
 
 function doDraw() {
   drawQueued = false;
+  drawTimeout = null; // Reset on execution
   if (!items.length) return;
   
   let isLocked = Bangle.isLocked();

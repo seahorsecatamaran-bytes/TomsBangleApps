@@ -1,0 +1,25 @@
+{ 
+  "id": "carouselclock",
+  "name": "Carousel Clock",
+  "shortName":"CClk",
+  "icon": "icon.png",
+  "version":"0.06",
+  "description": "My new Clock",
+  "type":"clock",    
+  "tags": "clock,clkinfo",
+  "author":"seahorsecatamaran-bytes",
+  "supports": ["BANGLEJS2"],
+  "screenshots" : [ { "url":"Scr1.png" }, 
+    { "url":"Scr2.png" }  ],
+  "dependencies" : { "clock_info":"module"},
+  "allow_emulator":true,
+  "readme":"README.md",
+  "storage": [
+    {"name":"carouselclock.app.js","url":"app.js"},
+    {"name":"carouselclock.img","url":"app-icon.js","evaluate":true},
+    {"name":"carouselclock.settings.js","url":"settings.js"}
+  ],
+  "data": [
+    {"name":"carouselclock.settings.json"} 
+  ]
+}

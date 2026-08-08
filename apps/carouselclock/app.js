@@ -55,7 +55,7 @@ rawClockInfo.forEach(category => {
 let appFiles = require("Storage").list(/\.info$/);
 appFiles.forEach(appFile => {
   let info = require("Storage").readJSON(appFile, 1);
-  if (info && info.src && (!info.type || info.type === "app" || info.type === "clock")) {
+  if (info && info.src && (!info.type || info.type === "app" || info.type === "clock") && info.id !== "carouselclock") {
     items.push({
       name: info.name || "App",
       isApp: true,
@@ -462,12 +462,7 @@ Bangle.on('lock', function(isLocked) {
   if (isLocked) {
     if (suspendTimer) clearTimeout(suspendTimer);
     suspendTimer = setTimeout(() => {
-      if (activeIdx !== 0) {
-        activeIdx = 0;
-        updatePower();
-        fullRedraw = true;
-        requestDraw();
-      }
+      if (activeIdx !== 0) resetToTop();
     }, 5 * 60 * 1000); 
   } else {
     if (suspendTimer) clearTimeout(suspendTimer);

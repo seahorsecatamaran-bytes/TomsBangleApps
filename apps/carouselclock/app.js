@@ -177,13 +177,22 @@ function doDraw() {
 
   if (forceFull) {
     g.clearRect(0, 0, w, h); // Full screen clear (Native)
-    drawTopBar();
+    drawTopBar(false);
     drawCenter(activeItem, activeInfo, valText, isClock, showTopBar);
   } else {
     // 2. Clipping Regions: Only redraw the dirty screen sectors
     if (topBarDirty || (highlightState !== lastHighlightState)) {
-      g.setClipRect(0, 0, w, listH);
-      drawTopBar();
+      
+      // GRANULAR CLIPPING: Check if ONLY the blink state changed
+      let onlyCenter = !topBarDirty && (highlightState !== lastHighlightState);
+      if (onlyCenter) {
+        let cx = 2 * itemW;
+        g.setClipRect(cx, 0, cx + itemW, listH); // Clip to center slot only
+      } else {
+        g.setClipRect(0, 0, w, listH); // Clip to full bar
+      }
+      
+      drawTopBar(onlyCenter);
     }
     
     if (centerDirty || valText !== lastDrawnText) {
@@ -209,10 +218,17 @@ function doDraw() {
   scheduleNextMinute();
 }
 
-function drawTopBar() {
-  g.setColor(g.theme.bg2).fillRect(0, 0, w, listH);
+function drawTopBar(onlyCenter) {
+  // Only clear the full background if we are drawing the full bar
+  if (!onlyCenter) {
+    g.setColor(g.theme.bg2).fillRect(0, 0, w, listH);
+  }
   
-  for (let i = -2; i <= 2; i++) {
+  // Constrain the loop to just the center icon (0) if onlyCenter is true
+  let startI = onlyCenter ? 0 : -2;
+  let endI = onlyCenter ? 0 : 2;
+  
+  for (let i = startI; i <= endI; i++) {
     let idx = (((activeIdx + i) % items.length) + items.length) % items.length;
     let x = (i + 2) * itemW;
     let item = items[idx];
@@ -244,7 +260,13 @@ function drawTopBar() {
   }
   
   g.setColor(g.theme.fg);
-  g.drawLine(0, listH, w, listH);
+  // Only redraw the center portion of the divider line if clipping
+  if (onlyCenter) {
+    let cx = 2 * itemW;
+    g.drawLine(cx, listH, cx + itemW, listH);
+  } else {
+    g.drawLine(0, listH, w, listH);
+  }
 }
 
 function drawCenter(activeItem, activeInfo, valText, isClock, showTopBar) {

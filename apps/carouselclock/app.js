@@ -68,17 +68,16 @@ appFiles.forEach(appFile => {
 let activeIdx = 0;
 let minuteTimeout = null;
 let suspendTimer = null;
-let touchTimer = null;
+let dragActive = false;
 let isDrag = false;
 let touchStartX = 0;
 let touchStartY = 0;
-let lastDragTime = 0; // Debouncer
 
 let actualPowerState = {}; 
 
 // Drawing State Managers
 let drawQueued = false;
-let drawTimeout = null; // Added to fix ESLint no-undef
+let drawTimeout = null;
 let fullRedraw = true;
 let centerDirty = true;
 let topBarDirty = true;
@@ -143,13 +142,13 @@ function manageBlink() {
 function requestDraw() {
   if (!drawQueued) {
     drawQueued = true;
-    drawTimeout = setTimeout(doDraw, 0); // Assign ID to variable
+    drawTimeout = setTimeout(doDraw, 0); 
   }
 }
 
 function doDraw() {
   drawQueued = false;
-  drawTimeout = null; // Reset on execution
+  drawTimeout = null;
   if (!items.length) return;
   
   let isLocked = Bangle.isLocked();
@@ -397,12 +396,15 @@ function handleTap(x, y) {
   if (y <= listH) {
     let slot = Math.floor(x / itemW); 
     let offset = slot - 2; 
-    activeIdx = (((activeIdx + offset) % items.length) + items.length) % items.length;
     
-    updatePower();
-    highlightState = true;
-    fullRedraw = true;
-    requestDraw();
+    if (offset !== 0) {
+      activeIdx = (((activeIdx + offset) % items.length) + items.length) % items.length;
+      Bangle.buzz(20);
+      updatePower();
+      highlightState = true;
+      fullRedraw = true;
+      requestDraw();
+    }
   } else {
     let activeItem = items[activeIdx];
     if (activeItem.isApp && activeItem.src) {
@@ -418,10 +420,11 @@ Bangle.on('swipe', function(dirX, dirY) {
   
   if (dirX === 1 || dirX === -1) { 
     if (dirX === -1) { 
-      activeIdx = (((activeIdx - 1) % items.length) + items.length) % items.length;
-    } else { 
       activeIdx = (activeIdx + 1) % items.length;
+    } else { 
+      activeIdx = (((activeIdx - 1) % items.length) + items.length) % items.length;
     }
+    Bangle.buzz(20);
     updatePower();
     highlightState = true;
     fullRedraw = true;
@@ -430,31 +433,27 @@ Bangle.on('swipe', function(dirX, dirY) {
 });
 
 Bangle.on('drag', function(e) {
-  if (e.b === 1 && !touchTimer) {
-    isDrag = false;
-    touchStartX = e.x;
-    touchStartY = e.y;
-    
-    touchTimer = setTimeout(() => {
-      if (!isDrag && !Bangle.isLocked()) resetToTop();
-      touchTimer = null;
-    }, 600);
-    
-  } else if (e.b === 1) {
-    // 6. Touch Debouncing (~30 FPS max)
-    let now = Date.now();
-    if (now - lastDragTime < 33) return;
-    lastDragTime = now;
+  if (e.b === 1) {
+    if (!dragActive) {
+      dragActive = true;
+      isDrag = false;
+      touchStartX = e.x;
+      touchStartY = e.y;
+    }
     
     let dx = Math.abs(e.x - touchStartX);
     let dy = Math.abs(e.y - touchStartY);
     if (dx > 10 || dy > 10) isDrag = true; 
     
   } else if (e.b === 0) {
-    if (touchTimer) {
-      clearTimeout(touchTimer);
-      touchTimer = null;
-      if (!isDrag) handleTap(e.x, e.y);
+    dragActive = false;
+    
+    let dx = Math.abs(e.x - touchStartX);
+    let dy = Math.abs(e.y - touchStartY);
+    if (dx > 10 || dy > 10) isDrag = true;
+    
+    if (!isDrag) {
+      handleTap(e.x, e.y);
     }
   }
 });

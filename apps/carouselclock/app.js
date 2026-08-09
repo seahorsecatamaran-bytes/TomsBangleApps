@@ -1,4 +1,4 @@
-// Bangle.js 2 Custom ClockInfo UI
+hi my watch app clock next alarm did not display this morning untill I had closed and opened the app. can you check for alarms for the next day at midnight. The larm still triggered as it is a seperate app. this is my current code: // Bangle.js 2 Custom ClockInfo UI
 // v3.0 - High Efficiency: Lazy-loaded apps, batched SPI, state-diffing, clipping, and debouncing
 
 const w = g.getWidth();

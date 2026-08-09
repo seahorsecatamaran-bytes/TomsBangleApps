@@ -1,4 +1,4 @@
-hi my watch app clock next alarm did not display this morning untill I had closed and opened the app. can you check for alarms for the next day at midnight. The larm still triggered as it is a seperate app. this is my current code: // Bangle.js 2 Custom ClockInfo UI
+// Bangle.js 2 Custom ClockInfo UI
 // v3.0 - High Efficiency: Lazy-loaded apps, batched SPI, state-diffing, clipping, and debouncing
 
 const w = g.getWidth();
@@ -303,18 +303,48 @@ function drawCenter(activeItem, activeInfo, valText, isClock, showTopBar) {
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let dateStr = days[d.getDay()] + " " + d.getDate() + " " + months[d.getMonth()];
     
+    // ---- ENHANCED ALARM LOGIC ----
     let alarmStr = "No Alarm";
-    let sched = require("Storage").readJSON("sched.json", 1);
-    if (sched) {
-      let activeAlarms = sched.filter(a => a.on && a.last !== d.getDate());
-      if (activeAlarms.length > 0) {
-        activeAlarms.sort((a,b) => a.t - b.t);
-        let a = activeAlarms[0];
-        let ah = Math.floor(a.t / 3600000).toString().padStart(2, '0');
-        let am = Math.floor((a.t % 3600000) / 60000).toString().padStart(2, '0');
-        alarmStr = "Alarm: " + ah + ":" + am;
+    let activeAlarms = [];
+    
+    // 1. Try native scheduler API first (safest and most feature-rich)
+    let hasNativeAPI = false;
+    try {
+      let schedMod = require("sched");
+      if (schedMod && schedMod.getActiveAlarms) {
+        activeAlarms = schedMod.getActiveAlarms();
+        hasNativeAPI = true;
+      }
+    } catch(e) {}
+
+    // 2. Fallback parser if API isn't present
+    if (!hasNativeAPI) {
+      let sched = require("Storage").readJSON("sched.json", 1);
+      if (sched) {
+        let currentMs = (d.getHours() * 3600000) + (d.getMinutes() * 60000) + (d.getSeconds() * 1000);
+        let validAlarms = sched.filter(a => a.on && a.last !== d.getDate());
+        
+        validAlarms.forEach(a => {
+          let timeUntil = a.t - currentMs;
+          if (timeUntil < 0) timeUntil += 86400000; // Passed today, will ring tomorrow
+          a.timeUntil = timeUntil;
+        });
+        
+        // Sort strictly by how soon the alarm will go off
+        validAlarms.sort((a,b) => a.timeUntil - b.timeUntil);
+        activeAlarms = validAlarms;
       }
     }
+    
+    // 3. Format string
+    if (activeAlarms.length > 0) {
+      let a = activeAlarms[0];
+      let ah = Math.floor(a.t / 3600000).toString().padStart(2, '0');
+      let am = Math.floor((a.t % 3600000) / 60000).toString().padStart(2, '0');
+      let typeStr = (a.id && a.id.indexOf("timer") !== -1) ? "Timer: " : "Alarm: ";
+      alarmStr = typeStr + ah + ":" + am;
+    }
+    // ------------------------------
     
     let availableH = h - listH;
     let centerY = listH + (availableH / 2);
@@ -509,6 +539,19 @@ Bangle.on('lock', function(isLocked) {
   requestDraw(); 
 });
 
+// Hardware screen wakeup logic
+function onLcdPower(on) {
+  if (on) {
+    centerDirty = true;
+    topBarDirty = true;
+    requestDraw(); 
+  } else {
+    if (minuteTimeout) clearTimeout(minuteTimeout);
+    minuteTimeout = null;
+  }
+}
+Bangle.on('lcdPower', onLcdPower);
+
 g.clear();
 Bangle.setUI({
   mode: "clock",
@@ -517,6 +560,7 @@ Bangle.setUI({
     if (minuteTimeout) clearTimeout(minuteTimeout);
     if (suspendTimer) clearTimeout(suspendTimer);
     if (blinkInterval) clearInterval(blinkInterval);
+    Bangle.removeListener('lcdPower', onLcdPower);
     items.forEach(i => {
       if (i.hide && actualPowerState[i.name]) {
         if (i.blur) i.blur();

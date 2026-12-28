@@ -1,5 +1,5 @@
 {
-  // DashClock for Bangle.js 2 (v13 - No Widgets, ClockInfo & App Launcher)
+  // DashClock for Bangle.js 2 (v14 - Fixed Sleep Thresholds + Progressive Onset 3->2->1->0)
   const storage = require("Storage");
   const locale = require("locale");
   const w = g.getWidth();
@@ -146,7 +146,7 @@
 
   // Persistent Automatic Sleep Tracker state (10-min health blocks, max 18h = 108 blocks)
   const SLEEP_MAX_BLOCKS = 108;
-  const SLEEP_MOV_THRESH = 150;
+  const SLEEP_MOV_THRESH = 400;
   let sleepSubScreen = 0; // 0 = summary, 1 = movement bar chart
   let sleepData = storage.readJSON("dashclock.sleep.json", 1) || {};
   if (!Array.isArray(sleepData.blocks)) sleepData.blocks = [];
@@ -154,6 +154,7 @@
   let sleepPending = [];
   let sleepConfirmed = false;
   let sleepActiveStreak = 0;
+  let sleepReqBlocks = 3; // Progressive onset: 3 -> 2 -> 1 -> 0
 
   let fmtHoursMin = function(totalMin) {
     totalMin = Math.max(0, Math.round(safeNum(totalMin, 0)));
@@ -171,7 +172,7 @@
       d.setTime(safeNum(b.t, 0));
       let hr = d.getHours();
       if (hr >= 8 && hr < 22) return false;
-      return safeNum(b.s, 0) === 0 && safeNum(b.m, 0) < SLEEP_MOV_THRESH && b.a !== "NOT_WORN";
+      return safeNum(b.s, 0) === 0 && safeNum(b.m, 0) < SLEEP_MOV_THRESH;
     };
 
     let bestStart = -1, bestEnd = -1, bestLen = 0;
@@ -206,7 +207,7 @@
     let still = 0, restless = 0, gaps = 0;
     for (let i = bestStart; i <= bestEnd; i++) {
       if (isAsleep(blks[i])) {
-        if (safeNum(blks[i].m, 0) < 40) still++;
+        if (safeNum(blks[i].m, 0) < 80) still++;
         else restless++;
       } else {
         gaps++;
@@ -234,6 +235,7 @@
       sleepPending = [];
       sleepConfirmed = false;
       sleepActiveStreak = 0;
+      sleepReqBlocks = 3;
       return;
     }
 
@@ -243,13 +245,18 @@
       s: safeNum(info.steps, 0),
       a: info.activity || ""
     };
-    let isQuiet = (blk.s === 0 && blk.m < SLEEP_MOV_THRESH && blk.a !== "NOT_WORN");
+    let isQuiet = (blk.s === 0 && blk.m < SLEEP_MOV_THRESH);
 
     if (!sleepConfirmed) {
-      if (isQuiet) {
+      if (sleepReqBlocks <= 0) {
+        // Trigger reduced to 0 -> always enter sleep mode
+        sleepData.blocks = [blk];
+        sleepPending = [];
+        sleepConfirmed = true;
+        sleepActiveStreak = 0;
+      } else if (isQuiet) {
         sleepPending.push(blk);
-        if (sleepPending.length >= 3) {
-          // 30 mins (3 x 10m) of 0 steps confirmed -> start new night log
+        if (sleepPending.length >= sleepReqBlocks) {
           sleepData.blocks = sleepPending;
           sleepPending = [];
           sleepConfirmed = true;
@@ -258,9 +265,16 @@
           return; // Still in pending onset window; no flash write yet
         }
       } else {
-        // Steps or movement detected -> reset onset timer
+        // Steps or movement detected -> reset onset and lower trigger (3 -> 2 -> 1 -> 0)
         sleepPending = [];
-        return;
+        if (sleepReqBlocks > 0) sleepReqBlocks--;
+        if (sleepReqBlocks <= 0) {
+          sleepData.blocks = [blk];
+          sleepConfirmed = true;
+          sleepActiveStreak = 0;
+        } else {
+          return;
+        }
       }
     } else {
       if (!isQuiet) {
@@ -1015,7 +1029,7 @@
             let bh = Math.max(2, Math.min(chartH, Math.round((mVal / maxMov) * chartH)));
             let bx = chartX + (i * barW);
             if (safeNum(b.s, 0) > 0) g.setColor("#f00");
-            else if (mVal >= 40) g.setColor("#ff0");
+            else if (mVal >= 80) g.setColor("#ff0");
             else g.setColor("#0ff");
             g.fillRect(bx, chartBottom - bh, bx + Math.max(1, barW - 1), chartBottom);
           }

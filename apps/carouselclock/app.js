@@ -1,5 +1,5 @@
 {
-  // DashClock for Bangle.js 2 (v16 - Always-On Cadence Exercise, W/R Fullscreen, Clock Alarm)
+  // DashClock for Bangle.js 2 (v17 - Always-On Cadence Exercise, W/R Fullscreen, Clock Alarm)
   const storage = require("Storage");
   const locale = require("locale");
   const w = g.getWidth();
@@ -16,7 +16,7 @@
   try {
     require("Font7x11Numeric7Seg").add(Graphics);
     hasLCDFont = true;
-  } catch (e) {}
+  } catch (e) { /* ignore */ }
 
   // Generate bold clock icon (24x24 1bpp)
   let boldClockIcon;
@@ -113,15 +113,6 @@
     let m = Math.floor(sec / 60);
     let s = sec % 60;
     return m + ":" + (s < 10 ? "0" + s : s);
-  };
-
-  let fmtWhen = function(ts) {
-    if (!ts) return "";
-    d.setTime(ts);
-    let nowStr = getTodayStr();
-    let tsStr = d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
-    if (tsStr === nowStr) return /*LANG*/"Today " + locale.time(d, 1);
-    return locale.date(d, 1) + " " + locale.time(d, 1);
   };
 
   // Persistent Keep Hydrated state
@@ -557,7 +548,7 @@
       }
       g.setColor(g.theme.fg);
     },
-    onTap: function(tx, ty) {
+    onTap: function() {
       if (exSubScreen === 0) {
         exFullScreen = !exFullScreen;
         Bangle.buzz(20);
@@ -666,7 +657,7 @@
   let rawClockInfo = [];
   try {
     rawClockInfo = require("clock_info").load();
-  } catch (e) {}
+  } catch (e) { /* ignore */ }
 
   let allItems = [myCustomModule, hydrateModule, exerciseModule, sleepModule];
   rawClockInfo.forEach(category => {
@@ -877,7 +868,7 @@
           activeAlarms = schedMod.getActiveAlarms();
           hasNativeAPI = true;
         }
-      } catch (e) {}
+      } catch (e) { /* ignore */ }
 
       if (!hasNativeAPI) {
         let sched = storage.readJSON("sched.json", 1);
@@ -1264,9 +1255,12 @@
     Bangle.buzz(200);
 
     isShowingInternalPrompt = true;
+    let hydrateBtns = {};
+    hydrateBtns[/*LANG*/"YES"] = true;
+    hydrateBtns[/*LANG*/"NO"] = false;
     E.showPrompt(/*LANG*/"Have you drunk?", {
       title: /*LANG*/"Hydrate",
-      buttons: { /*LANG*/"YES": true, /*LANG*/"NO": false }
+      buttons: hydrateBtns
     }).then(res => {
       finishHydratePrompt(res);
     });
@@ -1333,7 +1327,8 @@
   Bangle.on("lcdPower", onLcdPower);
   Bangle.on("health", onHealth);
 
-  g.clear();
+  g.reset();
+  g.clearRect(0, 0, w, h);
   Bangle.setUI(uiConfig);
 
   updatePower();

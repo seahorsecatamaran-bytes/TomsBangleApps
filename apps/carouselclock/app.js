@@ -1,5 +1,5 @@
 {
-  // DashClock for Bangle.js 2 (v14 - Fixed Sleep Thresholds + Progressive Onset 3->2->1->0)
+  // DashClock for Bangle.js 2 (v16 - Always-On Cadence Exercise, W/R Fullscreen, Clock Alarm)
   const storage = require("Storage");
   const locale = require("locale");
   const w = g.getWidth();
@@ -232,6 +232,7 @@
     let now = Date.now();
     d.setTime(now);
     let hr = d.getHours();
+    saveExerciseIfDirty();
     if (hr >= 8 && hr < 22) {
       // Off during daytime (8am - 10pm); reset night state for next evening
       sleepPending = [];
@@ -305,39 +306,27 @@
     }
   };
 
-  // Persistent Exercise Tracker state & 5'8" (173cm) defaults (Walk / Run)
-  let defaultExCfg = {
-    walkMaxSpm: 130,
-    walkMaxVel: 0.48,
-    walkStride: 0.72,
-    runStride: 1.20,
-    calibrated: false,
-    learnt: null
-  };
+  // Persistent Always-On Exercise Tracker state & 5'8" (173cm) defaults (Walk / Run)
+  const WALK_MAX_SPM = 125;
+  const WALK_STRIDE = 0.72;
+  const RUN_STRIDE = 1.20;
+  let exDirty = false;
   let exData = storage.readJSON("dashclock.exercise.json", 1) || {};
   if (!exData.daily) exData.daily = {};
   exData.daily.walk = safeNum(exData.daily.walk, 0);
   exData.daily.run = safeNum(exData.daily.run, 0);
+  exData.daily.walkDist = safeNum(exData.daily.walkDist, 0);
+  exData.daily.runDist = safeNum(exData.daily.runDist, 0);
   exData.daily.steps = safeNum(exData.daily.steps, 0);
-  exData.daily.dist = safeNum(exData.daily.dist, 0);
   if (!Array.isArray(exData.history)) exData.history = [];
-  if (!exData.cfg) exData.cfg = defaultExCfg;
-  exData.cfg.walkMaxSpm = safeNum(exData.cfg.walkMaxSpm, defaultExCfg.walkMaxSpm);
-  exData.cfg.walkMaxVel = safeNum(exData.cfg.walkMaxVel, defaultExCfg.walkMaxVel);
-  exData.cfg.walkStride = safeNum(exData.cfg.walkStride, defaultExCfg.walkStride);
-  exData.cfg.runStride = safeNum(exData.cfg.runStride, defaultExCfg.runStride);
   if (!exData.date) exData.date = "";
-  if (exData.last) {
-    exData.last.totalSec = safeNum(exData.last.totalSec, 0);
-    exData.last.walk = safeNum(exData.last.walk, 0);
-    exData.last.run = safeNum(exData.last.run, 0);
-    exData.last.walkSteps = safeNum(exData.last.walkSteps, 0);
-    exData.last.runSteps = safeNum(exData.last.runSteps, 0);
-    exData.last.walkDist = safeNum(exData.last.walkDist, 0);
-    exData.last.runDist = safeNum(exData.last.runDist, 0);
-    exData.last.steps = safeNum(exData.last.steps, 0);
-    exData.last.dist = safeNum(exData.last.dist, 0);
-  }
+
+  let saveExerciseIfDirty = function() {
+    if (exDirty) {
+      exDirty = false;
+      storage.writeJSON("dashclock.exercise.json", exData);
+    }
+  };
 
   let ensureExerciseToday = function() {
     let today = getTodayStr();
@@ -345,80 +334,33 @@
       if (exData.date) {
         exData.history.push({
           d: exData.date,
-          walk: safeNum(exData.daily.walk, 0),
-          run: safeNum(exData.daily.run, 0),
-          dist: Math.round(safeNum(exData.daily.dist, 0))
+          walk: Math.round(safeNum(exData.daily.walk, 0)),
+          run: Math.round(safeNum(exData.daily.run, 0)),
+          dist: Math.round(safeNum(exData.daily.walkDist, 0) + safeNum(exData.daily.runDist, 0))
         });
         if (exData.history.length > 14) {
           exData.history = exData.history.slice(exData.history.length - 14);
         }
       }
       exData.date = today;
-      exData.daily = { walk: 0, run: 0, steps: 0, dist: 0 };
+      exData.daily = { walk: 0, run: 0, walkDist: 0, runDist: 0, steps: 0 };
+      exDirty = false;
       storage.writeJSON("dashclock.exercise.json", exData);
     }
   };
 
   ensureExerciseToday();
 
-  // Exercise Runtime State (Zero-GC circular buffer for step timestamps)
-  const STEP_BUF_LEN = 8;
+  // Always-On Exercise Runtime State (Zero-GC circular buffer for step timestamps)
+  const STEP_BUF_LEN = 6;
   const stepTimes = new Float64Array(STEP_BUF_LEN);
   let stepHead = 0;
   let stepCount = 0;
   let exLastStepTime = 0;
-  let exStepPeakVel = 0;
   let exCurrentSpm = 0;
-  let exCurrentVel = 0;
-  let exZone = "IDLE"; // IDLE, PAUSED, WALK, RUN
-  let exMode = 0;      // 0 = idle, 1 = running workout, 2 = learning
-  let exSubScreen = 0; // 0 = Start/Live, 1 = Details, 2 = Walk, 3 = Run, 4 = 2-Wk Chart, 5 = Learn/Cfg
-  const EX_NUM_SCREENS = 6;
-  let exListenersAttached = false;
-  let exTickInterval = null;
-  let exStageTimeout = null;
-  let exBuzzTimeout = null;
-  let lastExFullKey = null;
-
-  let exSession = {
-    startTime: 0,
-    walk: 0, run: 0,
-    walkSteps: 0, runSteps: 0,
-    walkDist: 0, runDist: 0,
-    steps: 0, dist: 0
-  };
-
-  const LEARN_STAGE_MS = 45000; // 45s per stage (~2m15s total)
-  const LEARN_STAGES = [
-    { label: "WALK", key: "walk", buzz: 1 },
-    { label: "RUN",  key: "run",  buzz: 2 },
-    { label: "WALK", key: "walk", buzz: 1 }
-  ];
-  let exLearnIdx = 0;
-  let exLearnStageStart = 0;
-  let exLearnStats = null;
-
-  // Solid 3-bit colours for crisp daylight legibility
-  let getZoneColors = function(zone) {
-    if (zone === "WALK") return { bg: "#0f0", fg: "#000", btnBg: "#000", btnFg: "#0f0" };
-    if (zone === "RUN")  return { bg: "#f00", fg: "#fff", btnBg: "#000", btnFg: "#fff" };
-    return { bg: "#000", fg: "#fff", btnBg: "#f00", btnFg: "#fff" }; // PAUSED / IDLE
-  };
-
-  let buzzCount = function(n) {
-    if (exBuzzTimeout) { clearTimeout(exBuzzTimeout); exBuzzTimeout = null; }
-    Bangle.buzz(120);
-    if (n > 1) {
-      let rem = n - 1;
-      let nextBuzz = function() {
-        exBuzzTimeout = null;
-        Bangle.buzz(120);
-        rem--;
-        if (rem > 0) exBuzzTimeout = setTimeout(nextBuzz, 280);
-      };
-      exBuzzTimeout = setTimeout(nextBuzz, 280);
-    }
-  };
+  let exSubScreen = 0; // 0 = W/R Split, 1 = 2-Wk Chart
+  const EX_NUM_SCREENS = 2;
+  let exFullScreen = false;
 
   // Forward declarations
   let requestDraw;
@@ -426,13 +368,16 @@
   let centerDirty = true;
   let topBarDirty = true;
 
-  let onExerciseAccel = function(xyz) {
-    if (xyz.diff > exStepPeakVel) exStepPeakVel = xyz.diff;
-  };
-
   let onExerciseStep = function() {
     let now = Date.now();
+    let gap = exLastStepTime ? (now - exLastStepTime) : 0;
     exLastStepTime = now;
+
+    if (gap > 5000) {
+      stepHead = 0;
+      stepCount = 0;
+      exCurrentSpm = 0;
+    }
 
     stepTimes[stepHead] = now;
     stepHead = (stepHead + 1) % STEP_BUF_LEN;
@@ -441,310 +386,73 @@
     if (stepCount >= 2) {
       let oldestIdx = (stepCount < STEP_BUF_LEN) ? 0 : stepHead;
       let dt = now - stepTimes[oldestIdx];
-      if (dt > 500) {
+      if (dt > 300) {
         exCurrentSpm = Math.round(((stepCount - 1) * 60000) / dt);
       }
     }
 
-    exCurrentVel = exStepPeakVel;
-    exStepPeakVel = 0;
-
-    if (exMode === 1) {
-      let cfg = exData.cfg;
-      let isRun = (exZone === "RUN");
-      let stride = isRun ? cfg.runStride : cfg.walkStride;
-
-      exSession.steps++;
-      exSession.dist += stride;
-      exData.daily.steps++;
-      exData.daily.dist += stride;
-
-      if (isRun) {
-        exSession.runSteps++;
-        exSession.runDist += stride;
-      } else {
-        exSession.walkSteps++;
-        exSession.walkDist += stride;
-      }
-    } else if (exMode === 2 && exLearnStats) {
-      if (now - exLearnStageStart > 5000 && exCurrentSpm > 30) {
-        let s = exLearnStats[LEARN_STAGES[exLearnIdx].key];
-        s.spmSum += exCurrentSpm;
-        s.spmCnt++;
-        s.velSum += exCurrentVel;
-        s.velCnt++;
-      }
-    }
-  };
-
-  let attachExerciseSensors = function() {
-    if (!exListenersAttached) {
-      stepHead = 0;
-      stepCount = 0;
-      exCurrentSpm = 0;
-      exCurrentVel = 0;
-      exStepPeakVel = 0;
-      exLastStepTime = Date.now();
-      Bangle.on("step", onExerciseStep);
-      Bangle.on("accel", onExerciseAccel);
-      exListenersAttached = true;
-    }
-  };
-
-  let detachExerciseSensors = function() {
-    if (exListenersAttached) {
-      Bangle.removeListener("step", onExerciseStep);
-      Bangle.removeListener("accel", onExerciseAccel);
-      exListenersAttached = false;
-    }
-    if (exTickInterval) { clearInterval(exTickInterval); exTickInterval = null; }
-    if (exStageTimeout) { clearTimeout(exStageTimeout); exStageTimeout = null; }
-    if (exBuzzTimeout) { clearTimeout(exBuzzTimeout); exBuzzTimeout = null; }
-  };
-
-  let classifyExercise = function() {
-    if (Date.now() - exLastStepTime > 7000) return "PAUSED";
-    let cfg = exData.cfg;
-    let spm = exCurrentSpm;
-    let vel = exCurrentVel;
-    if (spm <= 0) return "PAUSED";
-    if (spm > cfg.walkMaxSpm || (spm > cfg.walkMaxSpm - 8 && vel > cfg.walkMaxVel)) return "RUN";
-    return "WALK";
-  };
-
-  let stopExercise = function() {
-    let prevMode = exMode;
-    if (exMode === 1) {
-      let totalSec = exSession.walk + exSession.run;
-      if (totalSec > 0 || exSession.steps > 0) {
-        exData.last = {
-          when: exSession.startTime,
-          totalSec: totalSec,
-          walk: exSession.walk,
-          run: exSession.run,
-          walkSteps: exSession.walkSteps,
-          runSteps: exSession.runSteps,
-          walkDist: Math.round(exSession.walkDist),
-          runDist: Math.round(exSession.runDist),
-          steps: exSession.steps,
-          dist: Math.round(exSession.dist)
-        };
-      }
-      storage.writeJSON("dashclock.exercise.json", exData);
-      exSubScreen = 0;
-    } else if (exMode === 2) {
-      exSubScreen = 5;
-    }
-    exMode = 0;
-    exZone = "IDLE";
-    lastExFullKey = null;
-    detachExerciseSensors();
-    Bangle.buzz(150);
-    fullRedraw = true;
-    topBarDirty = true;
-    centerDirty = true;
-    if (requestDraw) requestDraw();
-    return prevMode;
-  };
-
-  let finishLearn = function() {
-    let wS = exLearnStats.walk;
-    let rS = exLearnStats.run;
-
-    let wSpm = wS.spmCnt ? (wS.spmSum / wS.spmCnt) : 110;
-    let rSpm = rS.spmCnt ? (rS.spmSum / rS.spmCnt) : 155;
-
-    let wVel = wS.velCnt ? (wS.velSum / wS.velCnt) : 0.30;
-    let rVel = rS.velCnt ? (rS.velSum / rS.velCnt) : 0.70;
-
-    exData.cfg = {
-      walkMaxSpm: Math.round((wSpm + rSpm) / 2),
-      walkMaxVel: Math.round(((wVel + rVel) / 2) * 100) / 100,
-      walkStride: exData.cfg.walkStride || defaultExCfg.walkStride,
-      runStride: exData.cfg.runStride || defaultExCfg.runStride,
-      calibrated: true,
-      learnt: {
-        walk: { spm: Math.round(wSpm), vel: Math.round(wVel * 100) / 100 },
-        run:  { spm: Math.round(rSpm), vel: Math.round(rVel * 100) / 100 }
-      }
-    };
-    storage.writeJSON("dashclock.exercise.json", exData);
-
-    exMode = 0;
-    exZone = "IDLE";
-    exSubScreen = 5;
-    lastExFullKey = null;
-    exLearnStats = null;
-    detachExerciseSensors();
-    Bangle.buzz(300);
-    fullRedraw = true;
-    topBarDirty = true;
-    centerDirty = true;
-    if (requestDraw) requestDraw();
-  };
-
-  let advanceLearnStage = function() {
-    exLearnIdx++;
-    if (exLearnIdx >= LEARN_STAGES.length) {
-      finishLearn();
-      return;
-    }
-    exLearnStageStart = Date.now();
-    buzzCount(LEARN_STAGES[exLearnIdx].buzz);
-    exStageTimeout = setTimeout(advanceLearnStage, LEARN_STAGE_MS);
-    if (Bangle.isLCDOn() && items && items[activeIdx] && items[activeIdx]._id === "Exercise") {
-      centerDirty = true;
-      if (requestDraw) requestDraw();
-    }
-  };
-
-  let startRunExercise = function() {
-    ensureExerciseToday();
-    if (exMode !== 0) stopExercise();
-    exMode = 1;
-    exSubScreen = 0;
-    exZone = "PAUSED";
-    lastExFullKey = null;
-    exSession.startTime = Date.now();
-    exSession.walk = 0;
-    exSession.run = 0;
-    exSession.walkSteps = 0;
-    exSession.runSteps = 0;
-    exSession.walkDist = 0;
-    exSession.runDist = 0;
-    exSession.steps = 0;
-    exSession.dist = 0;
-    attachExerciseSensors();
-    Bangle.buzz(100);
-    exTickInterval = setInterval(() => {
+    if (stepCount >= 2 && gap > 0 && gap <= 5000) {
       ensureExerciseToday();
-      let newZone = classifyExercise();
-      if (newZone !== exZone && exZone !== "IDLE") {
-        Bangle.buzz(35);
+      let isRun = (exCurrentSpm > WALK_MAX_SPM);
+      let dtSec = gap / 1000;
+      exData.daily.steps++;
+      if (isRun) {
+        exData.daily.run += dtSec;
+        exData.daily.runDist += RUN_STRIDE;
+      } else {
+        exData.daily.walk += dtSec;
+        exData.daily.walkDist += WALK_STRIDE;
       }
-      exZone = newZone;
-      if (exZone === "WALK") { exSession.walk++; exData.daily.walk++; }
-      else if (exZone === "RUN") { exSession.run++; exData.daily.run++; }
+      exDirty = true;
+
       if (Bangle.isLCDOn() && items && items[activeIdx] && items[activeIdx]._id === "Exercise") {
         centerDirty = true;
         if (requestDraw) requestDraw();
       }
-    }, 1000);
-    fullRedraw = true;
-    topBarDirty = true;
-    centerDirty = true;
-    if (requestDraw) requestDraw();
+    }
   };
 
-  let startLearnExercise = function() {
-    if (exMode !== 0) stopExercise();
-    exMode = 2;
-    exSubScreen = 0;
-    exLearnIdx = 0;
-    lastExFullKey = null;
-    exLearnStageStart = Date.now();
-    exLearnStats = {
-      walk: { spmSum: 0, spmCnt: 0, velSum: 0, velCnt: 0 },
-      run:  { spmSum: 0, spmCnt: 0, velSum: 0, velCnt: 0 }
-    };
-    attachExerciseSensors();
-    buzzCount(LEARN_STAGES[0].buzz);
-    exStageTimeout = setTimeout(advanceLearnStage, LEARN_STAGE_MS);
-    exTickInterval = setInterval(() => {
-      if (Bangle.isLCDOn() && items && items[activeIdx] && items[activeIdx]._id === "Exercise") {
-        centerDirty = true;
-        if (requestDraw) requestDraw();
-      }
-    }, 1000);
-    fullRedraw = true;
-    topBarDirty = true;
-    centerDirty = true;
-    if (requestDraw) requestDraw();
-  };
+  let drawWRView = function(x, y, dw, dh, isFull) {
+    let cx = x + (dw / 2);
+    let wSec = exData.daily.walk;
+    let rSec = exData.daily.run;
+    let wDist = exData.daily.walkDist;
+    let rDist = exData.daily.runDist;
+    let totSec = wSec + rSec;
 
-  // Full-Screen Colour-Coded Active Exercise & Learn Renderer (no spm/steps clutter on Live Run)
-  let drawExerciseFullScreen = function(isLocked, forceFullPaint) {
-    let zone = (exMode === 1) ? exZone : LEARN_STAGES[exLearnIdx].label;
-    let c = getZoneColors(zone);
-    let fullKey = exMode + ":" + zone + ":" + (isLocked ? 1 : 0);
-    let needFull = forceFullPaint || (fullKey !== lastExFullKey);
-    let cx = w / 2;
+    let timeFont = isFull ? 34 : 24;
+    let distFont = isFull ? 28 : 20;
+    let barY = isFull ? 85 : (y + Math.floor(dh / 2) - 3);
+    let barH = isFull ? 8 : 6;
+    let barX = x + 8;
+    let barW = isFull ? (dw - 16) : (dw - 24);
 
-    g.reset();
-    g.setBgColor(c.bg);
+    let topMid = y + Math.floor((barY - y) / 2);
+    let botMid = barY + barH + Math.floor(((y + dh) - (barY + barH)) / 2);
+    let gapOff = isFull ? 18 : 13;
 
-    if (needFull) {
-      g.setClipRect(0, 0, w, h);
-      g.clearRect(0, 0, w, h);
+    g.setFontAlign(0, 0);
 
-      // Top strip: Current time + Locked/Active status
-      d.setTime(Date.now());
-      g.setColor(c.fg).setFont("Vector", 14);
-      g.setFontAlign(-1, -1).drawString(locale.time(d, 1), 6, 4);
-      let statusStr = (exMode === 2)
-        ? (/*LANG*/"LEARN " + (exLearnIdx + 1) + "/3")
-        : (isLocked ? /*LANG*/"LOCKED" : /*LANG*/"ACTIVE");
-      g.setFontAlign(1, -1).drawString(statusStr, w - 6, 4);
+    // Walk (Top - Green)
+    g.setColor("#0f0");
+    g.setFont("Vector", timeFont).drawString("W " + fmtMinSec(wSec), cx, topMid - gapOff);
+    g.setFont("Vector", distFont).drawString(locale.distance(Math.round(wDist)), cx, topMid + gapOff);
 
-      // Zone banner
-      g.setFont("Vector", 28).setFontAlign(0, -1);
-      g.drawString(zone, cx, 24);
-
-      // Bottom Action Button (Rain/Sleeve Guard when locked)
-      if (isLocked) {
-        g.setColor(c.fg).drawRect(14, 140, w - 14, 170);
-        g.setFont("Vector", 13).setFontAlign(0, 0);
-        g.drawString((exMode === 2) ? /*LANG*/"Unlock to Cancel" : /*LANG*/"Unlock to Stop", cx, 155);
-      } else {
-        g.setColor(c.btnBg).fillRect(14, 140, w - 14, 170);
-        g.setColor(c.btnFg).setFont("Vector", 18).setFontAlign(0, 0);
-        g.drawString((exMode === 2) ? /*LANG*/"CANCEL" : /*LANG*/"STOP", cx, 155);
-      }
+    // Horizontal Green / Red Split Bar
+    if (totSec > 0) {
+      let wW = Math.round((wSec / totSec) * barW);
+      if (wW > 0) g.setColor("#0f0").fillRect(barX, barY, barX + wW, barY + barH);
+      if (barW - wW > 0) g.setColor("#f00").fillRect(barX + wW, barY, barX + barW, barY + barH);
     } else {
-      g.setClipRect(0, 56, w, 136);
-      g.clearRect(0, 56, w, 136);
+      g.setColor(g.theme.fg2).fillRect(barX, barY + 2, barX + barW, barY + barH - 2);
     }
 
-    g.setColor(c.fg);
-    if (exMode === 1) {
-      // Live Run Screen: Only Time + Distance (same large size) + Split Bar
-      let totalSec = exSession.walk + exSession.run;
-      g.setFontAlign(0, 0);
-      g.setFont("Vector", 28);
-      g.drawString(fmtMinSec(totalSec), cx, 72);
-      g.drawString(locale.distance(Math.round(exSession.dist)), cx, 104);
+    // Run (Bottom - Red)
+    g.setColor("#f00");
+    g.setFont("Vector", timeFont).drawString("R " + fmtMinSec(rSec), cx, botMid - gapOff);
+    g.setFont("Vector", distFont).drawString(locale.distance(Math.round(rDist)), cx, botMid + gapOff);
 
-      // 6px stacked zone bar (Walk=Green, Run=Red)
-      let barX = 14;
-      let barW = w - 28;
-      let barY = 127;
-      g.setColor("#000").drawRect(barX - 1, barY - 1, barX + barW, barY + 7);
-      if (totalSec > 0) {
-        let wW = Math.round((exSession.walk / totalSec) * barW);
-        if (wW > 0) g.setColor("#0f0").fillRect(barX, barY, barX + wW, barY + 6);
-        if (barW - wW > 0) g.setColor("#f00").fillRect(barX + wW, barY, barX + barW, barY + 6);
-      } else {
-        g.setColor(c.bg).fillRect(barX, barY, barX + barW, barY + 6);
-      }
-    } else {
-      // Learn Screen: Countdown + live SPM & Velocity
-      let remSec = Math.max(0, Math.ceil((LEARN_STAGE_MS - (Date.now() - exLearnStageStart)) / 1000));
-      g.setFontAlign(0, 0);
-      g.setFont(hasLCDFont ? "7x11Numeric7Seg" : "Vector", hasLCDFont ? 4 : 34);
-      g.drawString(remSec + "s", cx, 76);
-
-      g.setFont("Vector", 14).setFontAlign(0, -1);
-      g.drawString(exCurrentSpm + " spm  " + (Math.round(exCurrentVel * 100) / 100) + "v", cx, 104);
-
-      let pct = Math.max(0, Math.min(1, (Date.now() - exLearnStageStart) / LEARN_STAGE_MS));
-      let barW = w - 28;
-      g.setColor(c.fg).drawRect(14, 126, 14 + barW, 132);
-      g.fillRect(14, 126, 14 + Math.round(barW * pct), 132);
-    }
-
-    g.setClipRect(0, 0, w, h);
-    g.setBgColor(g.theme.bg);
-    lastExFullKey = fullKey;
+    g.setColor(g.theme.fg);
   };
 
   // Custom Date Time module
@@ -780,115 +488,33 @@
     hide: function() {}
   };
 
-  // Custom Exercise Tracker module
+  // Custom Always-On Exercise Tracker module
   let exerciseModule = {
     name: "Exercise",
     get: function() {
       ensureExerciseToday();
-      let activeSec = (exMode === 1)
-        ? (exSession.walk + exSession.run)
-        : (exData.daily.walk + exData.daily.run);
+      let activeSec = exData.daily.walk + exData.daily.run;
+      let isMoving = (Date.now() - exLastStepTime < 10000);
       return {
-        text: (exMode === 2 ? "LRN " : "") + fmtMinSec(activeSec),
-        img: (exMode === 1) ? exerciseActiveIcon : exerciseIcon
+        text: fmtMinSec(activeSec),
+        img: isMoving ? exerciseActiveIcon : exerciseIcon
       };
     },
     draw: function(x, y, dw, dh) {
       ensureExerciseToday();
       let cx = x + (dw / 2);
-      let btnY = y + dh - 34;
-      let last = exData.last;
 
       // Page indicator dots along right edge
       for (let i = 0; i < EX_NUM_SCREENS; i++) {
-        let dy = y + 14 + (i * 10);
+        let dy = y + 26 + (i * 14);
         if (i === exSubScreen) g.setColor(g.theme.fg).fillCircle(x + dw - 6, dy, 2.5);
         else g.setColor(g.theme.fg2).drawCircle(x + dw - 6, dy, 2);
       }
 
       if (exSubScreen === 0) {
-        // Screen 0: Daily Total Time & Distance (same large size) + START
-        let dailySec = exData.daily.walk + exData.daily.run;
-        let dailyDist = exData.daily.dist;
-
-        g.setFontAlign(0, 0).setColor(g.theme.fg);
-        g.setFont("Vector", 28);
-        g.drawString(fmtMinSec(dailySec), cx, y + 20);
-        g.drawString(locale.distance(Math.round(dailyDist)), cx, y + 52);
-
-        g.setColor(g.theme.bgH).fillRect(x + 14, btnY, x + dw - 14, btnY + 30);
-        g.setColor(g.theme.fgH).setFont("Vector", 18).setFontAlign(0, 0);
-        g.drawString(/*LANG*/"START", cx, btnY + 15);
-
-      } else if (exSubScreen === 1) {
-        // Screen 1: Dedicated Details (Live during workout, or Last Session when idle)
-        let isLive = (exMode === 1);
-        let src = isLive ? exSession : last;
-        g.setFont("Vector", 13).setFontAlign(0, -1).setColor(g.theme.fg2);
-        g.drawString(isLive ? /*LANG*/"LIVE DETAILS" : /*LANG*/"LAST DETAILS", cx, y + 2);
-
-        g.setColor(g.theme.fg);
-        if (!src) {
-          g.setFont("Vector", 16).setFontAlign(0, 0);
-          g.drawString(/*LANG*/"No Data", cx, y + (dh / 2));
-        } else {
-          let tot = isLive ? (src.walk + src.run) : safeNum(src.totalSec, 0);
-          if (isLive) {
-            g.setFont("Vector", 14).setColor(g.theme.fgH);
-            g.drawString(exZone + "  " + exCurrentSpm + " spm", cx, y + 18);
-          } else {
-            g.setFont("Vector", 12).setColor(g.theme.fg2);
-            g.drawString(fmtWhen(src.when), cx, y + 18);
-          }
-
-          g.setFont("Vector", 22).setColor(g.theme.fg);
-          g.drawString(fmtMinSec(tot) + "  " + locale.distance(Math.round(safeNum(src.dist, 0))), cx, y + 38);
-
-          g.setFont("Vector", 14).setColor(g.theme.fg2);
-          g.drawString(safeNum(src.steps, 0) + /*LANG*/" steps", cx, y + 66);
-          g.setFontAlign(1, -1).setColor("#0f0").drawString("W:" + fmtMinSec(src.walk), cx - 6, y + 84);
-          g.setFontAlign(-1, -1).setColor("#f00").drawString("R:" + fmtMinSec(src.run), cx + 6, y + 84);
-          g.setFontAlign(0, -1);
-        }
-
-      } else if (exSubScreen === 2 || exSubScreen === 3) {
-        // Screen 2: WALK drill-down (Green), Screen 3: RUN drill-down (Red)
-        let isWalk = (exSubScreen === 2);
-        let zBg = isWalk ? "#0f0" : "#f00";
-        let zFg = isWalk ? "#000" : "#fff";
-        g.setColor(zBg).fillRect(x, y, x + dw, y + dh);
-        for (let i = 0; i < EX_NUM_SCREENS; i++) {
-          let dy = y + 14 + (i * 10);
-          g.setColor(zFg);
-          if (i === exSubScreen) g.fillCircle(x + dw - 6, dy, 2.5);
-          else g.drawCircle(x + dw - 6, dy, 2);
-        }
-        g.setFont("Vector", 15).setFontAlign(0, -1).setColor(zFg);
-        g.drawString(isWalk ? /*LANG*/"WALK" : /*LANG*/"RUN", cx, y + 4);
-
-        let src = (exMode === 1) ? exSession : last;
-        if (!src) {
-          g.setFont("Vector", 16).setFontAlign(0, 0);
-          g.drawString(/*LANG*/"No Data", cx, y + (dh / 2));
-        } else {
-          let tot = (exMode === 1) ? (src.walk + src.run) : safeNum(src.totalSec, 0);
-          let zSec = safeNum(isWalk ? src.walk : src.run, 0);
-          let zDist = safeNum(isWalk ? src.walkDist : src.runDist, 0);
-          let zSteps = safeNum(isWalk ? src.walkSteps : src.runSteps, 0);
-          let pct = tot > 0 ? Math.round((zSec / tot) * 100) : 0;
-
-          g.setFont("Vector", 24);
-          g.drawString(fmtMinSec(zSec) + " (" + pct + "%)", cx, y + 24);
-
-          g.setFont("Vector", 20);
-          g.drawString(locale.distance(Math.round(zDist)), cx, y + 52);
-
-          g.setFont("Vector", 14);
-          g.drawString(zSteps + /*LANG*/" steps", cx, y + 78);
-        }
-
-      } else if (exSubScreen === 4) {
-        // Screen 4: 2-Week Daily Active Minutes Bar Chart (Green=Walk, Red=Run)
+        drawWRView(x, y, dw, dh, false);
+      } else {
+        // Screen 1: 2-Week Daily Vertical Stacked Bar Chart (Green=Walk, Red=Run)
         g.setFont("Vector", 12).setFontAlign(0, -1).setColor(g.theme.fg2);
         g.drawString(/*LANG*/"LAST 14 DAYS (MIN)", cx, y + 2);
 
@@ -898,7 +524,6 @@
         let chartH = dh - 40;
         let barW = Math.floor(chartW / 14);
 
-        // Build 14-slot view (up to 13 past days + today on far right)
         let hist = exData.history.slice(-13);
         let bars = hist.map(e => ({ w: safeNum(e.walk, 0), r: safeNum(e.run, 0) }));
         bars.push({ w: exData.daily.walk, r: exData.daily.run });
@@ -929,33 +554,15 @@
         g.setColor(g.theme.fg2).drawLine(chartX, chartBottom, chartX + (14 * barW), chartBottom);
         g.setFont("Vector", 10).setFontAlign(-1, -1).drawString("Max " + maxMin + "m", chartX, chartBottom + 3);
         g.setFontAlign(1, -1).drawString(/*LANG*/"Today", chartX + chartW, chartBottom + 3);
-
-      } else {
-        // Screen 5: Learn & Stride Config (SPM & Velocity shown here)
-        let cfg = exData.cfg;
-        g.setFont("Vector", 12).setFontAlign(0, -1).setColor(g.theme.fg2);
-        g.drawString(cfg.calibrated ? /*LANG*/"CALIBRATED" : /*LANG*/"DEFAULT 5'8\"", cx, y + 2);
-
-        g.setFont("Vector", 13).setColor(g.theme.fg);
-        g.drawString("Split: " + cfg.walkMaxSpm + "spm / " + cfg.walkMaxVel + "v", cx, y + 20);
-        g.setFont("Vector", 12).setColor(g.theme.fg2);
-        g.drawString("Stride W:" + cfg.walkStride + "m R:" + cfg.runStride + "m", cx, y + 38);
-        if (cfg.learnt) {
-          g.drawString("W:" + cfg.learnt.walk.spm + "spm  R:" + cfg.learnt.run.spm + "spm", cx, y + 54);
-        }
-
-        g.setColor(g.theme.bgH).fillRect(x + 14, btnY, x + dw - 14, btnY + 30);
-        g.setColor(g.theme.fgH).setFont("Vector", 18).setFontAlign(0, 0);
-        g.drawString(/*LANG*/"LEARN", cx, btnY + 15);
       }
       g.setColor(g.theme.fg);
     },
     onTap: function(tx, ty) {
-      if (ty < h - 44) return;
-      if (exSubScreen === 0 && exMode === 0) {
-        startRunExercise();
-      } else if (exSubScreen === 5 && exMode === 0) {
-        startLearnExercise();
+      if (exSubScreen === 0) {
+        exFullScreen = !exFullScreen;
+        Bangle.buzz(20);
+        fullRedraw = true;
+        requestDraw();
       }
     },
     show: function() {},
@@ -1185,16 +792,12 @@
     let isClock = (activeItem.name === "Date Time" || activeItem.name === "Time");
     let showTopBar = !isClock;
 
-    if (exMode !== 0 || isClock || showTopBar) {
+    if (isClock || showTopBar) {
       let msToNextMin = 60000 - (Date.now() % 60000);
       minuteTimeout = setTimeout(() => {
         minuteTimeout = null;
-        if (exMode !== 0 && activeItem._id === "Exercise") {
-          fullRedraw = true;
-        } else {
-          centerDirty = true;
-          if (showTopBar) topBarDirty = true;
-        }
+        centerDirty = true;
+        if (showTopBar) topBarDirty = true;
         requestDraw();
       }, msToNextMin);
     }
@@ -1265,11 +868,39 @@
       let timeStr = locale.time(d, 1);
       let dateStr = locale.dow(d, 1) + " " + d.getDate() + " " + locale.month(d, 1);
 
-      ensureExerciseToday();
-      let totalRunMins = Math.floor((exData.daily.walk + exData.daily.run) / 60);
-      let runStr = (exMode === 1)
-        ? (exZone + ": " + Math.floor((exSession.walk + exSession.run) / 60) + "m")
-        : (/*LANG*/"Run: " + totalRunMins + "m");
+      let alarmStr = /*LANG*/"No Alarm";
+      let activeAlarms = [];
+      let hasNativeAPI = false;
+      try {
+        let schedMod = require("sched");
+        if (schedMod && schedMod.getActiveAlarms) {
+          activeAlarms = schedMod.getActiveAlarms();
+          hasNativeAPI = true;
+        }
+      } catch (e) {}
+
+      if (!hasNativeAPI) {
+        let sched = storage.readJSON("sched.json", 1);
+        if (Array.isArray(sched)) {
+          let currentMs = (d.getHours() * 3600000) + (d.getMinutes() * 60000) + (d.getSeconds() * 1000);
+          let validAlarms = sched.filter(a => a.on && a.last !== d.getDate());
+          validAlarms.forEach(a => {
+            let timeUntil = a.t - currentMs;
+            if (timeUntil < 0) timeUntil += 86400000;
+            a.timeUntil = timeUntil;
+          });
+          validAlarms.sort((a, b) => a.timeUntil - b.timeUntil);
+          activeAlarms = validAlarms;
+        }
+      }
+
+      if (activeAlarms.length > 0) {
+        let a = activeAlarms[0];
+        let ah = Math.floor(a.t / 3600000);
+        let am = Math.floor((a.t % 3600000) / 60000);
+        let typeStr = (a.id && a.id.indexOf("timer") !== -1) ? /*LANG*/"Timer: " : /*LANG*/"Alarm: ";
+        alarmStr = typeStr + (ah < 10 ? "0" : "") + ah + ":" + (am < 10 ? "0" : "") + am;
+      }
 
       let availableH = h - listH;
       let centerY = listH + (availableH / 2);
@@ -1281,8 +912,8 @@
       g.setFont("Vector", 22);
       g.drawString(dateStr, cx, centerY + 16);
 
-      g.setFont("Vector", 16).setColor(exMode === 1 ? (exZone === "RUN" ? "#f00" : "#0f0") : g.theme.fg2);
-      g.drawString(runStr, cx, centerY + 42);
+      g.setFont("Vector", 16).setColor(g.theme.fg2);
+      g.drawString(alarmStr, cx, centerY + 42);
       g.setColor(g.theme.fg);
 
     } else if (activeItem.isApp) {
@@ -1364,9 +995,12 @@
     let isLocked = Bangle.isLocked();
     let activeItem = items[activeIdx];
 
-    // Full-Screen Colour-Coded Workout / Learn Mode (only when on Exercise Page 0)
-    if (exMode !== 0 && activeItem._id === "Exercise") {
-      drawExerciseFullScreen(isLocked, fullRedraw);
+    // Full-Screen W/R Exercise View (tap to toggle)
+    if (exFullScreen && activeItem._id === "Exercise" && exSubScreen === 0) {
+      g.reset();
+      g.setClipRect(0, 0, w, h);
+      g.clearRect(0, 0, w, h);
+      drawWRView(0, 0, w, h, true);
       lastLockState = isLocked;
       lastActiveIdx = activeIdx;
       fullRedraw = false;
@@ -1445,8 +1079,11 @@
     if (!items.length || Bangle.isLocked() || hydratePromptActive) return;
 
     let activeItem = items[activeIdx];
-    if (exMode !== 0 && activeItem._id === "Exercise") {
-      if (y >= 136) stopExercise();
+    if (exFullScreen && activeItem._id === "Exercise" && exSubScreen === 0) {
+      exFullScreen = false;
+      Bangle.buzz(20);
+      fullRedraw = true;
+      requestDraw();
       return;
     }
 
@@ -1480,6 +1117,7 @@
     if (!items.length || Bangle.isLocked() || hydratePromptActive) return;
 
     if (dirX === 1 || dirX === -1) {
+      exFullScreen = false;
       activeIdx = (dirX === -1)
         ? (activeIdx + 1) % items.length
         : (((activeIdx - 1) % items.length) + items.length) % items.length;
@@ -1499,7 +1137,8 @@
         Bangle.buzz(40);
         fullRedraw = true;
         requestDraw();
-      } else if (!isManageMode && activeItem._id === "Exercise" && exMode === 0) {
+      } else if (!isManageMode && activeItem._id === "Exercise") {
+        exFullScreen = false;
         exSubScreen = (exSubScreen + (dirY === -1 ? 1 : EX_NUM_SCREENS - 1)) % EX_NUM_SCREENS;
         Bangle.buzz(20);
         fullRedraw = true;
@@ -1523,7 +1162,7 @@
         touchStartX = e.x;
         touchStartY = e.y;
 
-        if (exMode === 0) {
+        if (!exFullScreen) {
           let activeItem = items[activeIdx];
           if (activeItem._id === "Date Time" || isManageMode) {
             manageTimer = setTimeout(() => {
@@ -1555,6 +1194,7 @@
 
   let onLock = function(isLocked) {
     if (isLocked) {
+      saveExerciseIfDirty();
       if (isManageMode) {
         isManageMode = false;
         rebuildItems();
@@ -1562,7 +1202,10 @@
       if (suspendTimer) clearTimeout(suspendTimer);
       suspendTimer = setTimeout(() => {
         suspendTimer = null;
-        if (activeIdx !== 0 && exMode === 0) resetToTop();
+        if (activeIdx !== 0) {
+          exFullScreen = false;
+          resetToTop();
+        }
       }, 5 * 60 * 1000);
     } else {
       if (suspendTimer) { clearTimeout(suspendTimer); suspendTimer = null; }
@@ -1573,7 +1216,7 @@
   let onLcdPower = function(on) {
     if (on) {
       if (hydratePromptActive) return;
-      if (exMode !== 0) fullRedraw = true;
+      if (exFullScreen) fullRedraw = true;
       centerDirty = true;
       topBarDirty = true;
       requestDraw();
@@ -1662,8 +1305,9 @@
       if (hydrateTimeout) clearTimeout(hydrateTimeout);
       if (hydrateDismissTimeout) clearTimeout(hydrateDismissTimeout);
 
-      detachExerciseSensors();
+      saveExerciseIfDirty();
 
+      Bangle.removeListener("step", onExerciseStep);
       Bangle.removeListener("swipe", onSwipe);
       Bangle.removeListener("drag", onDrag);
       Bangle.removeListener("lock", onLock);
@@ -1682,6 +1326,7 @@
     }
   };
 
+  Bangle.on("step", onExerciseStep);
   Bangle.on("swipe", onSwipe);
   Bangle.on("drag", onDrag);
   Bangle.on("lock", onLock);

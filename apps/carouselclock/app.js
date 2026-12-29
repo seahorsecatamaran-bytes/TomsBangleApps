@@ -172,7 +172,9 @@
       d.setTime(safeNum(b.t, 0));
       let hr = d.getHours();
       if (hr >= 8 && hr < 22) return false;
-      return safeNum(b.s, 0) === 0 && safeNum(b.m, 0) < SLEEP_MOV_THRESH;
+      let s = safeNum(b.s, 0);
+      let m = safeNum(b.m, 0);
+      return (s === 0 && m < SLEEP_MOV_THRESH) || (s <= 15 && m < 250);
     };
 
     let bestStart = -1, bestEnd = -1, bestLen = 0;
@@ -207,7 +209,7 @@
     let still = 0, restless = 0, gaps = 0;
     for (let i = bestStart; i <= bestEnd; i++) {
       if (isAsleep(blks[i])) {
-        if (safeNum(blks[i].m, 0) < 80) still++;
+        if (safeNum(blks[i].s, 0) === 0 && safeNum(blks[i].m, 0) < 100) still++;
         else restless++;
       } else {
         gaps++;
@@ -245,7 +247,7 @@
       s: safeNum(info.steps, 0),
       a: info.activity || ""
     };
-    let isQuiet = (blk.s === 0 && blk.m < SLEEP_MOV_THRESH);
+    let isQuiet = (blk.s === 0 && blk.m < SLEEP_MOV_THRESH) || (blk.s <= 15 && blk.m < 250);
 
     if (!sleepConfirmed) {
       if (sleepReqBlocks <= 0) {
@@ -985,8 +987,11 @@
         g.drawString(/*LANG*/"LAST SLEEP", cx, y + 4);
 
         if (!sum) {
+          d.setTime(Date.now());
+          let hr = d.getHours();
+          let isDay = (hr >= 8 && hr < 22);
           g.setFont("Vector", 18).setColor(g.theme.fg).setFontAlign(0, 0);
-          g.drawString(/*LANG*/"Tracking...", cx, y + (dh / 2) - 8);
+          g.drawString(isDay ? /*LANG*/"Daytime (Off)" : /*LANG*/"Tracking...", cx, y + (dh / 2) - 8);
           g.setFont("Vector", 11).setColor(g.theme.fg2);
           g.drawString(sleepData.blocks.length + /*LANG*/" x 10m logged", cx, y + (dh / 2) + 14);
         } else {
@@ -1028,8 +1033,9 @@
             let mVal = safeNum(b.m, 0);
             let bh = Math.max(2, Math.min(chartH, Math.round((mVal / maxMov) * chartH)));
             let bx = chartX + (i * barW);
-            if (safeNum(b.s, 0) > 0) g.setColor("#f00");
-            else if (mVal >= 80) g.setColor("#ff0");
+            let sVal = safeNum(b.s, 0);
+            if (sVal > 15 || mVal >= SLEEP_MOV_THRESH) g.setColor("#f00");
+            else if (sVal > 0 || mVal >= 100) g.setColor("#ff0");
             else g.setColor("#0ff");
             g.fillRect(bx, chartBottom - bh, bx + Math.max(1, barW - 1), chartBottom);
           }
@@ -1601,6 +1607,11 @@
   let showHydratePrompt = function() {
     hydrateTimeout = null;
     if (hydratePromptActive) return;
+    if (!Bangle.CLOCK) {
+      // Alarm or another screen is active -> defer and re-check in 60s
+      hydrateTimeout = setTimeout(showHydratePrompt, 60000);
+      return;
+    }
     hydratePromptActive = true;
 
     if (drawTimeout) { clearTimeout(drawTimeout); drawTimeout = null; drawQueued = false; }
@@ -1608,12 +1619,6 @@
 
     Bangle.setLCDPower(1);
     Bangle.buzz(200);
-
-    hydrateDismissTimeout = setTimeout(() => {
-      hydrateDismissTimeout = null;
-      E.showPrompt();
-      finishHydratePrompt(null);
-    }, 5 * 60 * 1000);
 
     isShowingInternalPrompt = true;
     E.showPrompt(/*LANG*/"Have you drunk?", {

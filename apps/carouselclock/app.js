@@ -1,5 +1,5 @@
 {
-  // DashClock for Bangle.js 2 (v17 - Always-On Cadence Exercise, W/R Fullscreen, Clock Alarm)
+  // DashClock for Bangle.js 2 (v18 - Active Walk/Run Layout + Step Batch Fix)
   const storage = require("Storage");
   const locale = require("locale");
   const w = g.getWidth();
@@ -113,6 +113,12 @@
     let m = Math.floor(sec / 60);
     let s = sec % 60;
     return m + ":" + (s < 10 ? "0" + s : s);
+  };
+
+  let fmtDist = function(m) {
+    m = Math.max(0, Math.round(safeNum(m, 0)));
+    if (m >= 1000) return (m / 1000).toFixed(2) + "km";
+    return m + "m";
   };
 
   // Persistent Keep Hydrated state
@@ -349,7 +355,9 @@
   let stepCount = 0;
   let exLastStepTime = 0;
   let exCurrentSpm = 0;
-  let exSubScreen = 0; // 0 = W/R Split, 1 = 2-Wk Chart
+  let exState = "IDLE"; // "IDLE", "WALK", "RUN"
+  let exIdleTimeout = null;
+  let exSubScreen = 0; // 0 = Walk/Run, 1 = 2-Wk Chart
   const EX_NUM_SCREENS = 2;
   let exFullScreen = false;
 
@@ -382,66 +390,87 @@
       }
     }
 
-    if (stepCount >= 2 && gap > 0 && gap <= 5000) {
-      ensureExerciseToday();
-      let isRun = (exCurrentSpm > WALK_MAX_SPM);
-      let dtSec = gap / 1000;
-      exData.daily.steps++;
-      if (isRun) {
-        exData.daily.run += dtSec;
-        exData.daily.runDist += RUN_STRIDE;
-      } else {
-        exData.daily.walk += dtSec;
-        exData.daily.walkDist += WALK_STRIDE;
-      }
-      exDirty = true;
+    ensureExerciseToday();
+    let isRun = (stepCount >= 2 && exCurrentSpm > WALK_MAX_SPM);
+    let dtSec = (gap > 0 && gap <= 5000) ? (gap / 1000) : 0;
+    exData.daily.steps++;
+    if (isRun) {
+      exData.daily.run += dtSec;
+      exData.daily.runDist += RUN_STRIDE;
+      exState = "RUN";
+    } else {
+      exData.daily.walk += dtSec;
+      exData.daily.walkDist += WALK_STRIDE;
+      exState = "WALK";
+    }
+    exDirty = true;
 
+    if (exIdleTimeout) clearTimeout(exIdleTimeout);
+    exIdleTimeout = setTimeout(() => {
+      exIdleTimeout = null;
+      exState = "IDLE";
       if (Bangle.isLCDOn() && items && items[activeIdx] && items[activeIdx]._id === "Exercise") {
-        centerDirty = true;
+        if (exFullScreen) fullRedraw = true;
+        else centerDirty = true;
         if (requestDraw) requestDraw();
       }
+    }, 8000);
+
+    if (Bangle.isLCDOn() && items && items[activeIdx] && items[activeIdx]._id === "Exercise") {
+      if (exFullScreen) fullRedraw = true;
+      else centerDirty = true;
+      if (requestDraw) requestDraw();
     }
   };
 
   let drawWRView = function(x, y, dw, dh, isFull) {
-    let cx = x + (dw / 2);
     let wSec = exData.daily.walk;
     let rSec = exData.daily.run;
     let wDist = exData.daily.walkDist;
     let rDist = exData.daily.runDist;
-    let totSec = wSec + rSec;
 
-    let timeFont = isFull ? 34 : 24;
-    let distFont = isFull ? 28 : 20;
-    let barY = isFull ? 85 : (y + Math.floor(dh / 2) - 3);
-    let barH = isFull ? 8 : 6;
-    let barX = x + 8;
-    let barW = isFull ? (dw - 16) : (dw - 24);
-
-    let topMid = y + Math.floor((barY - y) / 2);
-    let botMid = barY + barH + Math.floor(((y + dh) - (barY + barH)) / 2);
-    let gapOff = isFull ? 18 : 13;
-
-    g.setFontAlign(0, 0);
-
-    // Walk (Top - Green)
-    g.setColor("#0f0");
-    g.setFont("Vector", timeFont).drawString("W " + fmtMinSec(wSec), cx, topMid - gapOff);
-    g.setFont("Vector", distFont).drawString(locale.distance(Math.round(wDist)), cx, topMid + gapOff);
-
-    // Horizontal Green / Red Split Bar
-    if (totSec > 0) {
-      let wW = Math.round((wSec / totSec) * barW);
-      if (wW > 0) g.setColor("#0f0").fillRect(barX, barY, barX + wW, barY + barH);
-      if (barW - wW > 0) g.setColor("#f00").fillRect(barX + wW, barY, barX + barW, barY + barH);
-    } else {
-      g.setColor(g.theme.fg2).fillRect(barX, barY + 2, barX + barW, barY + barH - 2);
+    let bgCol = isFull ? "#000" : g.theme.bg;
+    let fgCol = isFull ? "#fff" : g.theme.fg;
+    if (exState === "WALK") {
+      bgCol = "#0f0";
+      fgCol = "#000";
+    } else if (exState === "RUN") {
+      bgCol = "#f00";
+      fgCol = "#fff";
     }
 
-    // Run (Bottom - Red)
-    g.setColor("#f00");
-    g.setFont("Vector", timeFont).drawString("R " + fmtMinSec(rSec), cx, botMid - gapOff);
-    g.setFont("Vector", distFont).drawString(locale.distance(Math.round(rDist)), cx, botMid + gapOff);
+    g.setColor(bgCol).fillRect(x, y, x + dw, y + dh);
+    g.setColor(fgCol).setFontAlign(0, 0);
+
+    if (isFull && exState !== "IDLE") {
+      let isRun = (exState === "RUN");
+      let cx = x + (dw / 2);
+      g.setFont("Vector", 40).drawString(isRun ? /*LANG*/"RUN" : /*LANG*/"WALK", cx, y + 34);
+      g.setFont("Vector", 34).drawString(fmtDist(isRun ? rDist : wDist), cx, y + 90);
+      g.setFont("Vector", 34).drawString(fmtMinSec(isRun ? rSec : wSec), cx, y + 140);
+    } else {
+      let usableW = isFull ? dw : (dw - 12);
+      let colW = usableW / 2;
+      let leftCx = x + (colW / 2);
+      let rightCx = x + colW + (colW / 2);
+
+      let hdrFont = isFull ? 22 : 16;
+      let valFont = isFull ? 22 : 17;
+      let hdrY = y + Math.round(dh * 0.20);
+      let distY = y + Math.round(dh * 0.52);
+      let timeY = y + Math.round(dh * 0.80);
+
+      g.setFont("Vector", hdrFont);
+      g.drawString(/*LANG*/"WALK", leftCx, hdrY);
+      g.drawString(/*LANG*/"RUN", rightCx, hdrY);
+
+      g.setFont("Vector", valFont);
+      g.drawString(fmtDist(wDist), leftCx, distY);
+      g.drawString(fmtDist(rDist), rightCx, distY);
+
+      g.drawString(fmtMinSec(wSec), leftCx, timeY);
+      g.drawString(fmtMinSec(rSec), rightCx, timeY);
+    }
 
     g.setColor(g.theme.fg);
   };
@@ -495,13 +524,6 @@
       ensureExerciseToday();
       let cx = x + (dw / 2);
 
-      // Page indicator dots along right edge
-      for (let i = 0; i < EX_NUM_SCREENS; i++) {
-        let dy = y + 26 + (i * 14);
-        if (i === exSubScreen) g.setColor(g.theme.fg).fillCircle(x + dw - 6, dy, 2.5);
-        else g.setColor(g.theme.fg2).drawCircle(x + dw - 6, dy, 2);
-      }
-
       if (exSubScreen === 0) {
         drawWRView(x, y, dw, dh, false);
       } else {
@@ -545,6 +567,14 @@
         g.setColor(g.theme.fg2).drawLine(chartX, chartBottom, chartX + (14 * barW), chartBottom);
         g.setFont("Vector", 10).setFontAlign(-1, -1).drawString("Max " + maxMin + "m", chartX, chartBottom + 3);
         g.setFontAlign(1, -1).drawString(/*LANG*/"Today", chartX + chartW, chartBottom + 3);
+      }
+      // Page indicator dots along right edge
+      let dotFg = (exSubScreen === 0 && exState === "WALK") ? "#000" : ((exSubScreen === 0 && exState === "RUN") ? "#fff" : g.theme.fg);
+      let dotFg2 = (exSubScreen === 0 && exState !== "IDLE") ? dotFg : g.theme.fg2;
+      for (let i = 0; i < EX_NUM_SCREENS; i++) {
+        let dy = y + 26 + (i * 14);
+        if (i === exSubScreen) g.setColor(dotFg).fillCircle(x + dw - 6, dy, 2.5);
+        else g.setColor(dotFg2).drawCircle(x + dw - 6, dy, 2);
       }
       g.setColor(g.theme.fg);
     },
@@ -1298,6 +1328,7 @@
       if (manageTimer) clearTimeout(manageTimer);
       if (hydrateTimeout) clearTimeout(hydrateTimeout);
       if (hydrateDismissTimeout) clearTimeout(hydrateDismissTimeout);
+      if (exIdleTimeout) clearTimeout(exIdleTimeout);
 
       saveExerciseIfDirty();
 

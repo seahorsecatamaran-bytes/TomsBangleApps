@@ -1,5 +1,5 @@
 {
-  // DashClock for Bangle.js 2 (v19 - Fix Sleep Mid-Night Reset & Exercise Step/Health Fallback)
+  // DashClock for Bangle.js 2 (v20 - Fix exStepsAtLastHealth TDZ + Regression Verified)
   const storage = require("Storage");
   const locale = require("locale");
   const w = g.getWidth();
@@ -335,6 +335,7 @@
   exData.daily.walkDist = safeNum(exData.daily.walkDist, 0);
   exData.daily.runDist = safeNum(exData.daily.runDist, 0);
   exData.daily.steps = safeNum(exData.daily.steps, 0);
+  let exStepsAtLastHealth = exData.daily.steps;
   if (!Array.isArray(exData.history)) exData.history = [];
   if (!exData.date) exData.date = "";
 
@@ -376,7 +377,6 @@
   let stepCount = 0;
   let exLastStepTime = 0;
   let exLastStepUp = null;
-  let exStepsAtLastHealth = exData.daily.steps;
   let exCurrentSpm = 0;
   let exState = "IDLE"; // "IDLE", "WALK", "RUN"
   let exIdleTimeout = null;

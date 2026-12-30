@@ -1,5 +1,5 @@
 {
-  // DashClock for Bangle.js 2 (v18 - Active Walk/Run Layout + Step Batch Fix)
+  // DashClock for Bangle.js 2 (v19 - Fix Sleep Mid-Night Reset & Exercise Step/Health Fallback)
   const storage = require("Storage");
   const locale = require("locale");
   const w = g.getWidth();
@@ -147,6 +147,14 @@
   let sleepSubScreen = 0; // 0 = summary, 1 = movement bar chart
   let sleepData = storage.readJSON("dashclock.sleep.json", 1) || {};
   if (!Array.isArray(sleepData.blocks)) sleepData.blocks = [];
+  if (!sleepData.night) sleepData.night = "";
+
+  let getNightKey = function(ts) {
+    d.setTime(ts);
+    let hr = d.getHours();
+    if (hr < 12) d.setTime(ts - 86400000);
+    return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
+  };
   let cachedSleepSummary = null;
   let sleepPending = [];
   let sleepConfirmed = false;
@@ -224,11 +232,14 @@
 
   cachedSleepSummary = calcSleepSummary();
 
+  let reconcileHealthExercise;
+
   let onHealth = function(info) {
     if (!info) return;
     let now = Date.now();
     d.setTime(now);
     let hr = d.getHours();
+    reconcileHealthExercise(info);
     saveExerciseIfDirty();
     if (hr >= 8 && hr < 22) {
       // Off during daytime (8am - 10pm); reset night state for next evening
@@ -237,6 +248,12 @@
       sleepActiveStreak = 0;
       sleepReqBlocks = 3;
       return;
+    }
+
+    let nightKey = getNightKey(now);
+    if (sleepData.night !== nightKey) {
+      sleepData.night = nightKey;
+      sleepData.blocks = [];
     }
 
     let blk = {
@@ -249,15 +266,15 @@
 
     if (!sleepConfirmed) {
       if (sleepReqBlocks <= 0) {
-        // Trigger reduced to 0 -> always enter sleep mode
-        sleepData.blocks = [blk];
+        // Trigger reduced to 0 -> always enter sleep mode without wiping earlier night blocks
+        sleepData.blocks.push(blk);
         sleepPending = [];
         sleepConfirmed = true;
         sleepActiveStreak = 0;
       } else if (isQuiet) {
         sleepPending.push(blk);
         if (sleepPending.length >= sleepReqBlocks) {
-          sleepData.blocks = sleepPending;
+          for (let i = 0; i < sleepPending.length; i++) sleepData.blocks.push(sleepPending[i]);
           sleepPending = [];
           sleepConfirmed = true;
           sleepActiveStreak = 0;
@@ -269,12 +286,15 @@
         sleepPending = [];
         if (sleepReqBlocks > 0) sleepReqBlocks--;
         if (sleepReqBlocks <= 0) {
-          sleepData.blocks = [blk];
+          sleepData.blocks.push(blk);
           sleepConfirmed = true;
           sleepActiveStreak = 0;
         } else {
           return;
         }
+      }
+      if (sleepData.blocks.length > SLEEP_MAX_BLOCKS) {
+        sleepData.blocks = sleepData.blocks.slice(sleepData.blocks.length - SLEEP_MAX_BLOCKS);
       }
     } else {
       if (!isQuiet) {
@@ -341,6 +361,7 @@
       }
       exData.date = today;
       exData.daily = { walk: 0, run: 0, walkDist: 0, runDist: 0, steps: 0 };
+      exStepsAtLastHealth = 0;
       exDirty = false;
       storage.writeJSON("dashclock.exercise.json", exData);
     }
@@ -354,6 +375,8 @@
   let stepHead = 0;
   let stepCount = 0;
   let exLastStepTime = 0;
+  let exLastStepUp = null;
+  let exStepsAtLastHealth = exData.daily.steps;
   let exCurrentSpm = 0;
   let exState = "IDLE"; // "IDLE", "WALK", "RUN"
   let exIdleTimeout = null;
@@ -367,10 +390,40 @@
   let centerDirty = true;
   let topBarDirty = true;
 
-  let onExerciseStep = function() {
+  reconcileHealthExercise = function(info) {
+    ensureExerciseToday();
+    let hSteps = safeNum(info && info.steps, 0);
+    let recordedSinceHealth = exData.daily.steps - exStepsAtLastHealth;
+    if (hSteps > 0 && recordedSinceHealth < hSteps) {
+      let missed = hSteps - Math.max(0, recordedSinceHealth);
+      let isRun = (info.activity === "EXERCISE");
+      let estSpm = isRun ? 150 : 100;
+      let dtSec = (missed * 60) / estSpm;
+      exData.daily.steps += missed;
+      if (isRun) {
+        exData.daily.run += dtSec;
+        exData.daily.runDist += missed * RUN_STRIDE;
+      } else {
+        exData.daily.walk += dtSec;
+        exData.daily.walkDist += missed * WALK_STRIDE;
+      }
+      exDirty = true;
+    }
+    exStepsAtLastHealth = exData.daily.steps;
+  };
+
+  let onExerciseStep = function(up) {
     let now = Date.now();
     let gap = exLastStepTime ? (now - exLastStepTime) : 0;
     exLastStepTime = now;
+
+    let stepDelta = 1;
+    if (typeof up === "number") {
+      if (exLastStepUp !== null && up > exLastStepUp && (up - exLastStepUp) <= 20) {
+        stepDelta = up - exLastStepUp;
+      }
+      exLastStepUp = up;
+    }
 
     if (gap > 5000) {
       stepHead = 0;
@@ -392,15 +445,15 @@
 
     ensureExerciseToday();
     let isRun = (stepCount >= 2 && exCurrentSpm > WALK_MAX_SPM);
-    let dtSec = (gap > 0 && gap <= 5000) ? (gap / 1000) : 0;
-    exData.daily.steps++;
+    let dtSec = (gap > 0 && gap <= 5000) ? (gap / 1000) : (stepDelta * 0.6);
+    exData.daily.steps += stepDelta;
     if (isRun) {
       exData.daily.run += dtSec;
-      exData.daily.runDist += RUN_STRIDE;
+      exData.daily.runDist += stepDelta * RUN_STRIDE;
       exState = "RUN";
     } else {
       exData.daily.walk += dtSec;
-      exData.daily.walkDist += WALK_STRIDE;
+      exData.daily.walkDist += stepDelta * WALK_STRIDE;
       exState = "WALK";
     }
     exDirty = true;

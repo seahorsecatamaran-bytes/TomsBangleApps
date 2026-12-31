@@ -1,5 +1,5 @@
 {
-  // DashClock for Bangle.js 2 (v21 - Body/HRV Readiness, Night Baseline, Post-Workout Check)
+  // DashClock for Bangle.js 2 (v22 - Body/HRV Readiness, Night Baseline, Post-Workout Check)
   const storage = require("Storage");
   const locale = require("locale");
   const w = g.getWidth();
@@ -819,7 +819,6 @@
   let hrvIbiDiffCount = 0;
   let hrvLastBpm = 0;
   let hrvLastConf = 0;
-  let hrvBeatCount = 0;
 
   let ensureHrvToday = function() {
     let today = getTodayStr();
@@ -905,7 +904,6 @@
       let ibi = hrvLastPeakTs ? (now - hrvLastPeakTs) : 0;
       if (!hrvLastPeakTs || ibi >= 330) {
         hrvLastPeakTs = now;
-        hrvBeatCount++;
         if (ibi >= 330 && ibi <= 1500) {
           if (hrvPrevIbi > 0) {
             let diff = ibi - hrvPrevIbi;
@@ -942,7 +940,6 @@
     hrvIbiDiffCount = 0;
     hrvLastBpm = 0;
     hrvLastConf = 0;
-    hrvBeatCount = 0;
 
     Bangle.setOptions({ hrmPollInterval: 40 });
     Bangle.on("HRM-raw", onHrmRaw);
@@ -1120,7 +1117,7 @@
       }
       g.setColor(g.theme.fg);
     },
-    onTap: function(tx, ty) {
+    onTap: function(ty) {
       if (ty < h - 38) return;
       if (bodySubScreen === 0) {
         startHrvMeasure("manual");
@@ -1567,7 +1564,7 @@
       if (activeItem.isApp && activeItem.src) {
         load(activeItem.src);
       } else if (typeof activeItem.onTap === "function") {
-        activeItem.onTap(x, y);
+        activeItem.onTap(y);
       } else if (typeof activeItem.run === "function") {
         activeItem.run();
         Bangle.buzz(20);

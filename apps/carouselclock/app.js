@@ -1,5 +1,5 @@
 {
-  // DashClock for Bangle.js 2 (v20 - Fix exStepsAtLastHealth TDZ + Regression Verified)
+  // DashClock for Bangle.js 2 (v21 - Body/HRV Readiness, Night Baseline, Post-Workout Check)
   const storage = require("Storage");
   const locale = require("locale");
   const w = g.getWidth();
@@ -98,6 +98,23 @@
     iconG.fillRect(18, 5, 18, 7);
     sleepIcon = iconG.asImage();
     sleepIcon.transparent = 0;
+  }
+
+  // Generate heart + pulse icon for Body/HRV Readiness (24x24 1bpp)
+  let bodyIcon;
+  {
+    let iconG = Graphics.createArrayBuffer(24, 24, 1, { msb: true });
+    iconG.fillCircle(8, 9, 4);
+    iconG.fillCircle(16, 9, 4);
+    iconG.fillPoly([4, 10, 20, 10, 12, 20]);
+    iconG.setColor(0);
+    iconG.drawLine(6, 12, 9, 12);
+    iconG.drawLine(9, 12, 11, 8);
+    iconG.drawLine(11, 8, 13, 15);
+    iconG.drawLine(13, 15, 15, 12);
+    iconG.drawLine(15, 12, 18, 12);
+    bodyIcon = iconG.asImage();
+    bodyIcon.transparent = 0;
   }
 
   // Reusable Date instance to avoid per-frame allocations
@@ -247,6 +264,16 @@
       sleepConfirmed = false;
       sleepActiveStreak = 0;
       sleepReqBlocks = 3;
+      // Morning fallback HRV prompt (8-11am) if overnight still-sleep baseline was missed
+      if (hr >= 8 && hr < 11 && safeNum(info.steps, 0) > 20) {
+        let todayStr = getTodayStr();
+        let lastNightKey = getNightKey(now);
+        if (hrvData.nightKey !== lastNightKey && hrvData.morningDoneDate !== todayStr && !hrvMeasuring) {
+          hrvData.morningDoneDate = todayStr;
+          storage.writeJSON("dashclock.hrv.json", hrvData);
+          scheduleHrvPrompt("morning");
+        }
+      }
       return;
     }
 
@@ -321,6 +348,12 @@
       centerDirty = true;
       if (requestDraw) requestDraw();
     }
+    // Once-per-night silent HRV baseline during still sleep (00:00 - 06:59)
+    if (sleepConfirmed && blk.s === 0 && blk.m < 100 && hr >= 0 && hr < 7) {
+      if (hrvData.nightKey !== nightKey && !hrvMeasuring) {
+        startHrvMeasure("night", nightKey);
+      }
+    }
   };
 
   // Persistent Always-On Exercise Tracker state & 5'8" (173cm) defaults (Walk / Run)
@@ -389,6 +422,9 @@
   let fullRedraw = true;
   let centerDirty = true;
   let topBarDirty = true;
+  let startHrvMeasure;
+  let scheduleHrvPrompt;
+  let onExerciseIdleForHrv;
 
   reconcileHealthExercise = function(info) {
     ensureExerciseToday();
@@ -462,6 +498,7 @@
     exIdleTimeout = setTimeout(() => {
       exIdleTimeout = null;
       exState = "IDLE";
+      if (onExerciseIdleForHrv) onExerciseIdleForHrv();
       if (Bangle.isLCDOn() && items && items[activeIdx] && items[activeIdx]._id === "Exercise") {
         if (exFullScreen) fullRedraw = true;
         else centerDirty = true;
@@ -742,7 +779,363 @@
     rawClockInfo = require("clock_info").load();
   } catch (e) { /* ignore */ }
 
-  let allItems = [myCustomModule, hydrateModule, exerciseModule, sleepModule];
+
+  // Persistent Body / HRV Readiness State
+  let hrvData = storage.readJSON("dashclock.hrv.json", 1) || {};
+  if (!Array.isArray(hrvData.history)) hrvData.history = [];
+  if (!hrvData.date) hrvData.date = "";
+  if (!hrvData.nightKey) hrvData.nightKey = "";
+  if (!hrvData.morningDoneDate) hrvData.morningDoneDate = "";
+  hrvData.base = safeNum(hrvData.base, 0);
+  hrvData.lastPostCheckDist = safeNum(hrvData.lastPostCheckDist, 0);
+  if (hrvData.last) {
+    hrvData.last.rmssd = safeNum(hrvData.last.rmssd, 0);
+    hrvData.last.bpm = safeNum(hrvData.last.bpm, 0);
+    hrvData.last.conf = safeNum(hrvData.last.conf, 0);
+    hrvData.last.ts = safeNum(hrvData.last.ts, 0);
+  }
+
+  let bodySubScreen = 0; // 0 = Readiness, 1 = 60s Live Measure, 2 = 14-Day HRV Chart
+  const BODY_NUM_SCREENS = 3;
+  let hrvMeasuring = false;
+  let hrvMeasureKind = "manual"; // "night", "manual", "post", "morning"
+  let hrvMeasureNightKey = "";
+  let hrvMeasureStart = 0;
+  let hrvMeasureDurMs = 60000;
+  let hrvMeasureTimeout = null;
+  let hrvTickInterval = null;
+  let hrvPostWorkoutTimeout = null;
+  let hrvPromptTimeout = null;
+  let hrvPromptKind = null;
+  let hrvPromptActive = false;
+
+  // HRV Signal Processing State
+  let hrvPrevFilt = 0;
+  let hrvPrevPrevFilt = 0;
+  let hrvEnv = 20;
+  let hrvLastPeakTs = 0;
+  let hrvPrevIbi = 0;
+  let hrvIbiDiffSqSum = 0;
+  let hrvIbiDiffCount = 0;
+  let hrvLastBpm = 0;
+  let hrvLastConf = 0;
+  let hrvBeatCount = 0;
+
+  let ensureHrvToday = function() {
+    let today = getTodayStr();
+    if (hrvData.date !== today) {
+      hrvData.date = today;
+      hrvData.lastPostCheckDist = 0;
+      storage.writeJSON("dashclock.hrv.json", hrvData);
+    }
+  };
+  ensureHrvToday();
+
+  let stopHrvMeasure = function(saveResult, skipDraw) {
+    if (!hrvMeasuring) return;
+    hrvMeasuring = false;
+    if (hrvMeasureTimeout) { clearTimeout(hrvMeasureTimeout); hrvMeasureTimeout = null; }
+    if (hrvTickInterval) { clearInterval(hrvTickInterval); hrvTickInterval = null; }
+    Bangle.removeListener("HRM-raw", onHrmRaw);
+    Bangle.setHRMPower(false, "dashclock");
+
+    if (saveResult && hrvIbiDiffCount >= 10) {
+      let rmssd = Math.round(Math.sqrt(hrvIbiDiffSqSum / hrvIbiDiffCount));
+      rmssd = Math.max(5, Math.min(180, rmssd));
+      let bpm = Math.round(hrvLastBpm || 60);
+      let conf = Math.round(hrvLastConf);
+      let now = Date.now();
+
+      hrvData.last = {
+        rmssd: rmssd,
+        bpm: bpm,
+        conf: conf,
+        ts: now,
+        kind: hrvMeasureKind
+      };
+
+      if (hrvMeasureKind === "night") {
+        hrvData.nightKey = hrvMeasureNightKey;
+        hrvData.base = hrvData.base > 0
+          ? Math.round((hrvData.base * 0.75) + (rmssd * 0.25))
+          : rmssd;
+      } else if (hrvData.base <= 0) {
+        hrvData.base = rmssd;
+      }
+
+      let today = getTodayStr();
+      let hLen = hrvData.history.length;
+      if (hLen > 0 && hrvData.history[hLen - 1].d === today) {
+        hrvData.history[hLen - 1].rmssd = rmssd;
+        hrvData.history[hLen - 1].bpm = bpm;
+      } else {
+        hrvData.history.push({ d: today, rmssd: rmssd, bpm: bpm });
+        if (hrvData.history.length > 14) {
+          hrvData.history = hrvData.history.slice(hrvData.history.length - 14);
+        }
+      }
+      storage.writeJSON("dashclock.hrv.json", hrvData);
+    }
+
+    if (hrvMeasureKind !== "night" && !skipDraw) {
+      bodySubScreen = 0;
+      if (saveResult) Bangle.buzz(150);
+      if (items && items[activeIdx] && items[activeIdx]._id === "Body" && Bangle.isLCDOn()) {
+        centerDirty = true;
+        if (requestDraw) requestDraw();
+      }
+    }
+  };
+
+  let onHrmRaw = function(hrm) {
+    if (!hrvMeasuring || !hrm) return;
+    let now = Date.now();
+    hrvLastBpm = safeNum(hrm.bpm, hrvLastBpm);
+    hrvLastConf = safeNum(hrm.confidence, hrvLastConf);
+
+    // Wait 8s for HRM LED auto-gain & filter to settle
+    if (now - hrvMeasureStart < 8000) return;
+
+    let f = safeNum(hrm.filt, 0);
+    let absF = Math.abs(f);
+    hrvEnv = (hrvEnv * 0.96) + (absF * 0.04);
+    let thresh = Math.max(15, hrvEnv * 0.35);
+
+    if (hrvPrevFilt > hrvPrevPrevFilt && hrvPrevFilt >= f && hrvPrevFilt > thresh) {
+      let ibi = hrvLastPeakTs ? (now - hrvLastPeakTs) : 0;
+      if (!hrvLastPeakTs || ibi >= 330) {
+        hrvLastPeakTs = now;
+        hrvBeatCount++;
+        if (ibi >= 330 && ibi <= 1500) {
+          if (hrvPrevIbi > 0) {
+            let diff = ibi - hrvPrevIbi;
+            if (Math.abs(diff) <= 350) {
+              hrvIbiDiffSqSum += diff * diff;
+              hrvIbiDiffCount++;
+            }
+          }
+          hrvPrevIbi = ibi;
+        } else if (ibi > 1500) {
+          hrvPrevIbi = 0;
+        }
+      }
+    }
+    hrvPrevPrevFilt = hrvPrevFilt;
+    hrvPrevFilt = f;
+  };
+
+  startHrvMeasure = function(kind, nightKey) {
+    if (hrvMeasuring) return;
+    ensureHrvToday();
+    hrvMeasuring = true;
+    hrvMeasureKind = kind || "manual";
+    hrvMeasureNightKey = nightKey || "";
+    hrvMeasureStart = Date.now();
+    hrvMeasureDurMs = (hrvMeasureKind === "night") ? 75000 : 60000;
+
+    hrvPrevFilt = 0;
+    hrvPrevPrevFilt = 0;
+    hrvEnv = 20;
+    hrvLastPeakTs = 0;
+    hrvPrevIbi = 0;
+    hrvIbiDiffSqSum = 0;
+    hrvIbiDiffCount = 0;
+    hrvLastBpm = 0;
+    hrvLastConf = 0;
+    hrvBeatCount = 0;
+
+    Bangle.setOptions({ hrmPollInterval: 40 });
+    Bangle.on("HRM-raw", onHrmRaw);
+    Bangle.setHRMPower(true, "dashclock");
+
+    hrvMeasureTimeout = setTimeout(() => {
+      hrvMeasureTimeout = null;
+      stopHrvMeasure(true);
+    }, hrvMeasureDurMs);
+
+    if (hrvMeasureKind !== "night") {
+      bodySubScreen = 1;
+      hrvTickInterval = setInterval(() => {
+        if (Bangle.isLCDOn() && items && items[activeIdx] && items[activeIdx]._id === "Body") {
+          centerDirty = true;
+          if (requestDraw) requestDraw();
+        }
+      }, 1000);
+      if (Bangle.isLCDOn() && items && items[activeIdx] && items[activeIdx]._id === "Body") {
+        centerDirty = true;
+        if (requestDraw) requestDraw();
+      }
+    }
+  };
+
+  let getReadiness = function() {
+    ensureExerciseToday();
+    ensureHydrateToday();
+    d.setTime(Date.now());
+    let hr = d.getHours();
+    let last = hrvData.last;
+    let base = hrvData.base;
+    let walkSec = exData.daily.walk;
+    let runSec = exData.daily.run;
+    let totDist = exData.daily.walkDist + exData.daily.runDist;
+    let sleepMin = cachedSleepSummary ? cachedSleepSummary.totalMin : 0;
+    let water = safeNum(hydrateData.yes, 0);
+    let expectedWater = (hr >= 21) ? 4 : (hr >= 18 ? 3 : (hr >= 15 ? 2 : (hr >= 12 ? 1 : 0)));
+
+    if (!last || !last.rmssd) {
+      return { status: /*LANG*/"MEASURE", color: g.theme.fgH, tip: /*LANG*/"Tap for 60s HRV" };
+    }
+
+    let ratio = (base > 0) ? (last.rmssd / base) : 1;
+    if (hr >= 20) {
+      return { status: /*LANG*/"PACE", color: "#ff0", tip: /*LANG*/"Wind down for sleep" };
+    }
+    if (ratio < 0.88 && (runSec >= 600 || totDist >= 2000)) {
+      return { status: /*LANG*/"HYDRATE", color: "#ff0", tip: /*LANG*/"Post-run dip: rest & water" };
+    }
+    if (ratio < 0.85) {
+      return { status: /*LANG*/"REST", color: "#f00", tip: /*LANG*/"Low HRV: easy walk today" };
+    }
+    if (sleepMin > 0 && sleepMin < 360) {
+      return { status: /*LANG*/"PACE", color: "#ff0", tip: /*LANG*/"Short sleep: pace today" };
+    }
+    if (hr >= 15 && water < expectedWater && totDist >= 1500) {
+      return { status: /*LANG*/"HYDRATE", color: "#ff0", tip: /*LANG*/"Drink water (" + water + "/5)" };
+    }
+    if (hr >= 12 && hr < 19 && ratio >= 0.95 && (walkSec + runSec) < 1200) {
+      return { status: /*LANG*/"READY", color: "#0f0", tip: /*LANG*/"Good window for a Run" };
+    }
+    if (ratio >= 0.95) {
+      return { status: /*LANG*/"READY", color: "#0f0", tip: /*LANG*/"Good recovery: ready" };
+    }
+    return { status: /*LANG*/"PACE", color: "#ff0", tip: /*LANG*/"Steady pace today" };
+  };
+
+  let bodyModule = {
+    name: "Body",
+    get: function() {
+      let r = getReadiness();
+      let last = hrvData.last;
+      return {
+        text: (last && last.rmssd) ? (last.rmssd + "ms") : r.status,
+        img: bodyIcon
+      };
+    },
+    draw: function(x, y, dw, dh) {
+      let cx = x + (dw / 2);
+
+      for (let i = 0; i < BODY_NUM_SCREENS; i++) {
+        let dy = y + 22 + (i * 12);
+        if (i === bodySubScreen) g.setColor(g.theme.fg).fillCircle(x + dw - 6, dy, 2.5);
+        else g.setColor(g.theme.fg2).drawCircle(x + dw - 6, dy, 2);
+      }
+
+      if (bodySubScreen === 0) {
+        let r = getReadiness();
+        let last = hrvData.last;
+        let btnY = y + dh - 30;
+
+        g.setFontAlign(0, 0);
+        g.setFont("Vector", 24).setColor(r.color).drawString(r.status, cx, y + 16);
+
+        g.setColor(g.theme.fg).setFont("Vector", 16);
+        if (last && last.rmssd) {
+          let baseStr = (hrvData.base > 0) ? (" (B:" + hrvData.base + ")") : "";
+          g.drawString(last.rmssd + "ms" + baseStr, cx, y + 42);
+          g.setFont("Vector", 13).setColor(g.theme.fg2);
+          g.drawString(last.bpm + " bpm", cx, y + 60);
+        } else {
+          g.drawString(/*LANG*/"No HRV yet", cx, y + 46);
+        }
+
+        g.setFont("Vector", 11).setColor(g.theme.fg2);
+        g.drawString(r.tip, cx, y + 76);
+
+        g.setColor(g.theme.bgH).fillRect(x + 14, btnY, x + dw - 14, btnY + 26);
+        g.setColor(g.theme.fgH).setFont("Vector", 15).drawString(/*LANG*/"MEASURE", cx, btnY + 13);
+
+      } else if (bodySubScreen === 1) {
+        let elapsed = Date.now() - hrvMeasureStart;
+        let remSec = hrvMeasuring ? Math.max(0, Math.ceil((hrvMeasureDurMs - elapsed) / 1000)) : 0;
+        let btnY = y + dh - 30;
+
+        g.setFontAlign(0, -1).setFont("Vector", 13).setColor(g.theme.fgH);
+        g.drawString(hrvMeasuring ? /*LANG*/"SIT STILL" : /*LANG*/"DONE", cx, y + 4);
+
+        g.setFontAlign(0, 0).setColor(g.theme.fg);
+        g.setFont(hasLCDFont ? "7x11Numeric7Seg" : "Vector", hasLCDFont ? 4 : 30);
+        g.drawString(remSec + "s", cx, y + 36);
+
+        g.setFont("Vector", 14).setColor(g.theme.fg2);
+        g.drawString((hrvLastBpm ? Math.round(hrvLastBpm) : "--") + " bpm  " + hrvIbiDiffCount + "b", cx, y + 62);
+
+        let barW = dw - 36;
+        let qPct = Math.max(0, Math.min(1, hrvLastConf / 100));
+        g.setColor(g.theme.fg2).drawRect(x + 14, y + 74, x + 14 + barW, y + 80);
+        g.setColor(qPct >= 0.5 ? "#0f0" : "#ff0").fillRect(x + 14, y + 74, x + 14 + Math.round(barW * qPct), y + 80);
+
+        g.setColor(g.theme.bgH).fillRect(x + 14, btnY, x + dw - 14, btnY + 26);
+        g.setColor(g.theme.fgH).setFont("Vector", 15).drawString(hrvMeasuring ? /*LANG*/"CANCEL" : /*LANG*/"START", cx, btnY + 13);
+
+      } else {
+        // Screen 2: 14-Day HRV Trend Chart
+        g.setFont("Vector", 12).setFontAlign(0, -1).setColor(g.theme.fg2);
+        g.drawString(/*LANG*/"14-DAY HRV (MS)", cx, y + 2);
+
+        let hist = hrvData.history.slice(-14);
+        if (hist.length === 0) {
+          g.setFont("Vector", 15).setColor(g.theme.fg).setFontAlign(0, 0);
+          g.drawString(/*LANG*/"No History", cx, y + (dh / 2));
+        } else {
+          let chartX = x + 8;
+          let chartW = dw - 24;
+          let chartBottom = y + dh - 18;
+          let chartH = dh - 40;
+          let barW = Math.floor(chartW / 14);
+          let maxVal = Math.max(60, hrvData.base + 20);
+          hist.forEach(e => { if (e.rmssd > maxVal) maxVal = e.rmssd; });
+
+          let startSlot = 14 - hist.length;
+          for (let i = 0; i < hist.length; i++) {
+            let v = safeNum(hist[i].rmssd, 0);
+            let bx = chartX + ((startSlot + i) * barW);
+            let bh = Math.max(2, Math.round((v / maxVal) * chartH));
+            let col = "#0ff";
+            if (hrvData.base > 0) {
+              if (v >= hrvData.base * 0.95) col = "#0f0";
+              else if (v >= hrvData.base * 0.85) col = "#ff0";
+              else col = "#f00";
+            }
+            g.setColor(col).fillRect(bx, chartBottom - bh, bx + Math.max(2, barW - 2), chartBottom);
+          }
+
+          if (hrvData.base > 0) {
+            let baseY = chartBottom - Math.round((hrvData.base / maxVal) * chartH);
+            g.setColor(g.theme.fg).drawLine(chartX, baseY, chartX + (14 * barW), baseY);
+          }
+          g.setColor(g.theme.fg2).drawLine(chartX, chartBottom, chartX + (14 * barW), chartBottom);
+          g.setFont("Vector", 10).setFontAlign(-1, -1).drawString("Base " + (hrvData.base || "--"), chartX, chartBottom + 3);
+          g.setFontAlign(1, -1).drawString(/*LANG*/"Today", chartX + chartW, chartBottom + 3);
+        }
+      }
+      g.setColor(g.theme.fg);
+    },
+    onTap: function(tx, ty) {
+      if (ty < h - 38) return;
+      if (bodySubScreen === 0) {
+        startHrvMeasure("manual");
+        Bangle.buzz(20);
+      } else if (bodySubScreen === 1) {
+        if (hrvMeasuring) stopHrvMeasure(false, true);
+        else startHrvMeasure("manual");
+        Bangle.buzz(20);
+      }
+    },
+    show: function() {},
+    hide: function() {}
+  };
+
+  let allItems = [myCustomModule, hydrateModule, exerciseModule, sleepModule, bodyModule];
   rawClockInfo.forEach(category => {
     if (category.items) {
       category.items.forEach(item => {
@@ -784,7 +1177,6 @@
   let manageTimer = null;
   let drawTimeout = null;
   let hydrateTimeout = null;
-  let hydrateDismissTimeout = null;
   let hydratePromptActive = false;
   let isShowingInternalPrompt = false;
 
@@ -800,7 +1192,7 @@
   let lastDrawnText = null;
 
   requestDraw = function() {
-    if (!drawQueued && !hydratePromptActive) {
+    if (!drawQueued && !hydratePromptActive && !hrvPromptActive) {
       drawQueued = true;
       drawTimeout = setTimeout(doDraw, 0);
     }
@@ -860,7 +1252,7 @@
   let scheduleNextMinute = function() {
     if (minuteTimeout) clearTimeout(minuteTimeout);
     minuteTimeout = null;
-    if (!Bangle.isLCDOn() || hydratePromptActive) return;
+    if (!Bangle.isLCDOn() || hydratePromptActive || hrvPromptActive) return;
 
     let activeItem = items[activeIdx];
     let isClock = (activeItem.name === "Date Time" || activeItem.name === "Time");
@@ -1064,7 +1456,7 @@
   let doDraw = function() {
     drawQueued = false;
     drawTimeout = null;
-    if (!items.length || hydratePromptActive) return;
+    if (!items.length || hydratePromptActive || hrvPromptActive) return;
 
     let isLocked = Bangle.isLocked();
     let activeItem = items[activeIdx];
@@ -1150,7 +1542,7 @@
   };
 
   let handleTap = function(x, y) {
-    if (!items.length || Bangle.isLocked() || hydratePromptActive) return;
+    if (!items.length || Bangle.isLocked() || hydratePromptActive || hrvPromptActive) return;
 
     let activeItem = items[activeIdx];
     if (exFullScreen && activeItem._id === "Exercise" && exSubScreen === 0) {
@@ -1188,7 +1580,7 @@
   };
 
   let onSwipe = function(dirX, dirY) {
-    if (!items.length || Bangle.isLocked() || hydratePromptActive) return;
+    if (!items.length || Bangle.isLocked() || hydratePromptActive || hrvPromptActive) return;
 
     if (dirX === 1 || dirX === -1) {
       exFullScreen = false;
@@ -1223,12 +1615,17 @@
         Bangle.buzz(20);
         centerDirty = true;
         requestDraw();
+      } else if (!isManageMode && activeItem._id === "Body" && !hrvMeasuring) {
+        bodySubScreen = (bodySubScreen + (dirY === -1 ? 1 : BODY_NUM_SCREENS - 1)) % BODY_NUM_SCREENS;
+        Bangle.buzz(20);
+        centerDirty = true;
+        requestDraw();
       }
     }
   };
 
   let onDrag = function(e) {
-    if (hydratePromptActive) return;
+    if (hydratePromptActive || hrvPromptActive) return;
     if (e.b === 1) {
       if (!dragActive) {
         dragActive = true;
@@ -1289,7 +1686,7 @@
 
   let onLcdPower = function(on) {
     if (on) {
-      if (hydratePromptActive) return;
+      if (hydratePromptActive || hrvPromptActive) return;
       if (exFullScreen) fullRedraw = true;
       centerDirty = true;
       topBarDirty = true;
@@ -1304,7 +1701,6 @@
   let finishHydratePrompt = function(outcome) {
     if (!hydratePromptActive) return;
     hydratePromptActive = false;
-    if (hydrateDismissTimeout) { clearTimeout(hydrateDismissTimeout); hydrateDismissTimeout = null; }
 
     ensureHydrateToday();
     if (outcome === true) hydrateData.yes++;
@@ -1324,8 +1720,8 @@
   let showHydratePrompt = function() {
     hydrateTimeout = null;
     if (hydratePromptActive) return;
-    if (!Bangle.CLOCK) {
-      // Alarm or another screen is active -> defer and re-check in 60s
+    if (!Bangle.CLOCK || hrvPromptActive) {
+      // Alarm or another prompt is active -> defer and re-check in 60s
       hydrateTimeout = setTimeout(showHydratePrompt, 60000);
       return;
     }
@@ -1337,17 +1733,86 @@
     Bangle.setLCDPower(1);
     Bangle.buzz(200);
 
+    let promptMsg = (exData.daily.runDist >= 1000)
+      ? /*LANG*/"Post-run: have you drunk?"
+      : /*LANG*/"Have you drunk?";
+
     isShowingInternalPrompt = true;
     let hydrateBtns = {};
     hydrateBtns[/*LANG*/"YES"] = true;
     hydrateBtns[/*LANG*/"NO"] = false;
-    E.showPrompt(/*LANG*/"Have you drunk?", {
+    E.showPrompt(promptMsg, {
       title: /*LANG*/"Hydrate",
       buttons: hydrateBtns
     }).then(res => {
       finishHydratePrompt(res);
     });
     isShowingInternalPrompt = false;
+  };
+
+  let showHrvPrompt = function() {
+    hrvPromptTimeout = null;
+    if (hrvPromptActive || hrvMeasuring) return;
+    if (!Bangle.CLOCK || hydratePromptActive) {
+      hrvPromptTimeout = setTimeout(showHrvPrompt, 60000);
+      return;
+    }
+    hrvPromptActive = true;
+    if (drawTimeout) { clearTimeout(drawTimeout); drawTimeout = null; drawQueued = false; }
+    if (minuteTimeout) { clearTimeout(minuteTimeout); minuteTimeout = null; }
+
+    Bangle.setLCDPower(1);
+    Bangle.buzz(200);
+
+    let msg = (hrvPromptKind === "post")
+      ? /*LANG*/"Workout done - 60s HRV?"
+      : /*LANG*/"Missed night HRV - 60s?";
+    let hrvBtns = {};
+    hrvBtns[/*LANG*/"YES"] = true;
+    hrvBtns[/*LANG*/"SKIP"] = false;
+
+    isShowingInternalPrompt = true;
+    E.showPrompt(msg, {
+      title: /*LANG*/"Body HRV",
+      buttons: hrvBtns
+    }).then(res => {
+      hrvPromptActive = false;
+      isShowingInternalPrompt = true;
+      Bangle.setUI(uiConfig);
+      isShowingInternalPrompt = false;
+      if (res === true) {
+        let bodyIdx = items.findIndex(i => i._id === "Body");
+        if (bodyIdx !== -1) activeIdx = bodyIdx;
+        updatePower();
+        startHrvMeasure(hrvPromptKind || "manual");
+      }
+      fullRedraw = true;
+      requestDraw();
+    });
+    isShowingInternalPrompt = false;
+  };
+
+  scheduleHrvPrompt = function(kind) {
+    hrvPromptKind = kind;
+    if (hrvPromptTimeout) clearTimeout(hrvPromptTimeout);
+    hrvPromptTimeout = setTimeout(showHrvPrompt, 1000);
+  };
+
+  onExerciseIdleForHrv = function() {
+    ensureExerciseToday();
+    let totDist = exData.daily.walkDist + exData.daily.runDist;
+    let newDist = totDist - hrvData.lastPostCheckDist;
+    if ((exData.daily.run >= 600 || exData.daily.walk >= 1200) && newDist >= 800 && !hrvMeasuring) {
+      if (hrvPostWorkoutTimeout) clearTimeout(hrvPostWorkoutTimeout);
+      hrvPostWorkoutTimeout = setTimeout(() => {
+        hrvPostWorkoutTimeout = null;
+        if (exState === "IDLE" && !hrvMeasuring) {
+          hrvData.lastPostCheckDist = exData.daily.walkDist + exData.daily.runDist;
+          storage.writeJSON("dashclock.hrv.json", hrvData);
+          scheduleHrvPrompt("post");
+        }
+      }, 120000);
+    }
   };
 
   let scheduleNextHydrate = function() {
@@ -1380,8 +1845,10 @@
       if (suspendTimer) clearTimeout(suspendTimer);
       if (manageTimer) clearTimeout(manageTimer);
       if (hydrateTimeout) clearTimeout(hydrateTimeout);
-      if (hydrateDismissTimeout) clearTimeout(hydrateDismissTimeout);
       if (exIdleTimeout) clearTimeout(exIdleTimeout);
+      if (hrvPostWorkoutTimeout) clearTimeout(hrvPostWorkoutTimeout);
+      if (hrvPromptTimeout) clearTimeout(hrvPromptTimeout);
+      if (hrvMeasuring) stopHrvMeasure(false, true);
 
       saveExerciseIfDirty();
 
